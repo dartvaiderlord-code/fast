@@ -148,7 +148,7 @@ try {
     $firstTab = [RustyTestWindow]::GetDlgItem($window, 300)
     $lastTab = [RustyTestWindow]::GetDlgItem($window, 301)
     $plus = [RustyTestWindow]::GetDlgItem($window, 1006)
-    $home = [RustyTestWindow]::GetDlgItem($window, 1003)
+    $homeButton = [RustyTestWindow]::GetDlgItem($window, 1003)
     Send-WindowMessage $window 0x0111 1037
     Start-Sleep -Milliseconds 300
     if ([RustyTestWindow]::IsWindowVisible($address)) { throw 'Compact address row remained visible' }
@@ -160,7 +160,7 @@ try {
     if (-not [RustyTestWindow]::GetWindowRect($plus, [ref]$plusRect) -or
         -not [RustyTestWindow]::GetWindowRect($firstTab, [ref]$firstRect) -or
         -not [RustyTestWindow]::GetWindowRect($lastTab, [ref]$lastRect) -or
-        -not [RustyTestWindow]::GetWindowRect($home, [ref]$homeRect) -or
+        -not [RustyTestWindow]::GetWindowRect($homeButton, [ref]$homeRect) -or
         $plusRect.Left -lt $lastRect.Right -or $homeRect.Right -gt $firstRect.Left -or
         $plusRect.Top -ne $firstRect.Top -or $homeRect.Top -ne $firstRect.Top) {
         throw 'Expected Home followed by tabs, then Plus on the same row'
