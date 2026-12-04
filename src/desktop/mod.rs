@@ -1,6 +1,7 @@
 mod chrome;
 mod tabs;
 mod ui;
+mod vector;
 mod web;
 
 use crate::{
@@ -1202,6 +1203,7 @@ fn native_key(msg: &MSG, root: HWND) -> bool {
 }
 
 pub fn run() -> std::result::Result<(), Box<dyn Error>> {
+    let _vector = vector::Runtime::start()?;
     let profile_dir = std::env::var_os("RUSTY_PROFILE_DIR")
         .map(PathBuf::from)
         .or_else(Profile::data_dir)

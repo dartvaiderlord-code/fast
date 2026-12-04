@@ -21,15 +21,34 @@ public static class RustyTestWindow {
     private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
     [DllImport("gdi32.dll")]
     private static extern uint GetPixel(IntPtr dc, int x, int y);
-    public static int SampleBrightness(IntPtr hwnd, int dx, int dy) {
+    public static uint SampleColor(IntPtr hwnd, int dx, int dy) {
         Rect rect;
-        if (!GetWindowRect(hwnd, out rect)) return -1;
+        if (!GetWindowRect(hwnd, out rect)) return 0xffffffff;
         IntPtr dc = GetDC(IntPtr.Zero);
-        if (dc == IntPtr.Zero) return -1;
+        if (dc == IntPtr.Zero) return 0xffffffff;
         uint color = GetPixel(dc, rect.Left + dx, rect.Top + dy);
         ReleaseDC(IntPtr.Zero, dc);
+        return color;
+    }
+    public static int SampleBrightness(IntPtr hwnd, int dx, int dy) {
+        uint color = SampleColor(hwnd, dx, dy);
         if (color == 0xffffffff) return -1;
         return (int)(((color & 255) + ((color >> 8) & 255) + ((color >> 16) & 255)) / 3);
+    }
+    public static int CountColors(IntPtr hwnd, int x, int y, int width, int height) {
+        Rect rect;
+        if (!GetWindowRect(hwnd, out rect)) return 0;
+        IntPtr dc = GetDC(IntPtr.Zero);
+        if (dc == IntPtr.Zero) return 0;
+        var colors = new System.Collections.Generic.HashSet<uint>();
+        for (int dy = y; dy < y + height; dy++) {
+            for (int dx = x; dx < x + width; dx++) {
+                uint color = GetPixel(dc, rect.Left + dx, rect.Top + dy);
+                if (color != 0xffffffff) colors.Add(color);
+            }
+        }
+        ReleaseDC(IntPtr.Zero, dc);
+        return colors.Count;
     }
     [DllImport("user32.dll")]
     public static extern IntPtr GetDlgItem(IntPtr parent, int id);
@@ -197,6 +216,22 @@ try {
     Send-WindowMessage $window 0x0111 1033
     $expressTab = [RustyTestWindow]::GetDlgItem($window, 300)
     Wait-PageBrightness $expressTab $true 6 16
+    $iconDpi = [RustyTestWindow]::GetDpiForWindow($expressTab)
+    $edgeSize = [int](11 * $iconDpi / 96)
+    $homeButton = [RustyTestWindow]::GetDlgItem($window, 1003)
+    if ([RustyTestWindow]::CountColors($expressTab, 0, 0, $edgeSize, $edgeSize) -lt 4 -or
+        [RustyTestWindow]::CountColors($homeButton, 0, 0, [int](31 * $iconDpi / 96), [int](32 * $iconDpi / 96)) -lt 4) {
+        throw 'Expected blended edge pixels on the tab and navigation icon'
+    }
+    $brand = [RustyTestWindow]::GetDlgItem($window, 106)
+    $outer = [RustyTestWindow]::SampleColor($brand, [int](3 * $iconDpi / 96), [int](4 * $iconDpi / 96))
+    $blue = [RustyTestWindow]::SampleColor($brand, [int](18 * $iconDpi / 96), [int](6 * $iconDpi / 96))
+    $cat = [RustyTestWindow]::SampleBrightness($brand, [int](18 * $iconDpi / 96), [int](22 * $iconDpi / 96))
+    if ($outer -ne [RustyTestWindow]::SampleColor($window, 310, 420) -or
+        ($blue -band 0xff) -gt 45 -or (($blue -shr 16) -band 0xff) -lt 180 -or $cat -lt 220) {
+        throw 'The logo must have clear outer corners, a blue badge and a white cat'
+    }
+    Write-Host 'Verified blended pixels on the tab and Home icon, plus a transparent border on the vector logo.'
     Save-Preview $window 'Rusty-dark'
     Send-WindowMessage $window 0x0111 1033
 

@@ -1,4 +1,8 @@
-use super::{ui, Action, WM_ACTION, WM_CLOSE_TAB};
+use super::{
+    ui,
+    vector::{Glyph, Surface},
+    Action, WM_ACTION, WM_CLOSE_TAB,
+};
 use std::cell::Cell;
 use windows::Win32::{
     Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -156,7 +160,7 @@ pub fn paint_message(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
             } else {
                 HGDIOBJ::default()
             };
-            draw_button(window, item, colors);
+            draw_button(item, colors);
             if !previous.0.is_null() {
                 unsafe {
                     SelectObject(item.hDC, previous);
@@ -175,32 +179,6 @@ fn fill(dc: HDC, rect: &RECT, color: COLORREF) {
     }
 }
 
-fn rounded(dc: HDC, rect: RECT, radius: i32, color: COLORREF, outline: Option<COLORREF>) {
-    if rect.left >= rect.right || rect.top >= rect.bottom {
-        return;
-    }
-    let brush = Brush::new(color);
-    unsafe {
-        let pen = outline.map(|color| CreatePen(PS_SOLID, 1, color));
-        let before_brush = SelectObject(dc, brush.0.into());
-        let before_pen = SelectObject(dc, pen.map_or_else(|| GetStockObject(NULL_PEN), Into::into));
-        let _ = RoundRect(
-            dc,
-            rect.left,
-            rect.top,
-            rect.right,
-            rect.bottom,
-            radius * 2,
-            radius * 2,
-        );
-        SelectObject(dc, before_pen);
-        SelectObject(dc, before_brush);
-        if let Some(pen) = pen {
-            let _ = DeleteObject(pen.into());
-        }
-    }
-}
-
 fn label(dc: HDC, mut rect: RECT, text: &str, ink: COLORREF, align: DRAW_TEXT_FORMAT) {
     let mut buffer: Vec<_> = text.encode_utf16().collect();
     unsafe {
@@ -215,114 +193,6 @@ fn label(dc: HDC, mut rect: RECT, text: &str, ink: COLORREF, align: DRAW_TEXT_FO
     }
 }
 
-#[derive(Clone, Copy)]
-enum Glyph {
-    Back,
-    Forward,
-    Home,
-    Reload,
-    Plus,
-    Close,
-    Menu,
-    Search,
-    Grid,
-    Left,
-    Right,
-}
-
-fn paint_glyph(dc: HDC, rect: RECT, glyph: Glyph, ink: COLORREF, size: i32) {
-    let x = (rect.left + rect.right) / 2;
-    let y = (rect.top + rect.bottom) / 2;
-    let px = |u, v| POINT {
-        x: x + u * size / 20,
-        y: y + v * size / 20,
-    };
-    let path = |points: &[(i32, i32)]| {
-        let mut vertices = [POINT::default(); 10];
-        for (target, &(u, v)) in vertices.iter_mut().zip(points) {
-            *target = px(u, v);
-        }
-        unsafe {
-            let _ = Polyline(dc, &vertices[..points.len()]);
-        }
-    };
-    unsafe {
-        let pen = CreatePen(PS_SOLID, (size / 9).max(1), ink);
-        let previous = SelectObject(dc, pen.into());
-        match glyph {
-            Glyph::Back | Glyph::Forward => {
-                let s = if matches!(glyph, Glyph::Forward) {
-                    1
-                } else {
-                    -1
-                };
-                path(&[(-7 * s, 0), (7 * s, 0)]);
-                path(&[(0, -6), (7 * s, 0), (0, 6)]);
-            }
-            Glyph::Home => {
-                path(&[(-8, -1), (0, -8), (8, -1)]);
-                path(&[
-                    (-6, -2),
-                    (-6, 7),
-                    (-2, 7),
-                    (-2, 2),
-                    (2, 2),
-                    (2, 7),
-                    (6, 7),
-                    (6, -2),
-                ]);
-            }
-            Glyph::Reload => {
-                path(&[
-                    (6, -4),
-                    (2, -7),
-                    (-3, -7),
-                    (-7, -3),
-                    (-7, 3),
-                    (-3, 7),
-                    (3, 7),
-                    (7, 4),
-                ]);
-                path(&[(6, -8), (6, -3), (1, -3)]);
-            }
-            Glyph::Plus => {
-                path(&[(-7, 0), (7, 0)]);
-                path(&[(0, -7), (0, 7)]);
-            }
-            Glyph::Close => {
-                path(&[(-5, -5), (5, 5)]);
-                path(&[(5, -5), (-5, 5)]);
-            }
-            Glyph::Menu => {
-                for v in [-5, 0, 5] {
-                    path(&[(-1, v), (2, v)]);
-                }
-            }
-            Glyph::Search => {
-                let top = px(-7, -7);
-                let end = px(4, 4);
-                let before = SelectObject(dc, GetStockObject(NULL_BRUSH));
-                let _ = Ellipse(dc, top.x, top.y, end.x, end.y);
-                SelectObject(dc, before);
-                path(&[(3, 3), (7, 7)]);
-            }
-            Glyph::Grid => {
-                let before = SelectObject(dc, GetStockObject(NULL_BRUSH));
-                for (u, v) in [(-7, -7), (1, -7), (-7, 1), (1, 1)] {
-                    let a = px(u, v);
-                    let b = px(u + 6, v + 6);
-                    let _ = Rectangle(dc, a.x, a.y, b.x, b.y);
-                }
-                SelectObject(dc, before);
-            }
-            Glyph::Left => path(&[(3, -6), (-3, 0), (3, 6)]),
-            Glyph::Right => path(&[(-3, -6), (3, 0), (-3, 6)]),
-        }
-        SelectObject(dc, previous);
-        let _ = DeleteObject(pen.into());
-    }
-}
-
 fn centered(rect: RECT, w: i32, h: i32) -> RECT {
     let left = (rect.left + rect.right - w) / 2;
     let top = (rect.top + rect.bottom - h) / 2;
@@ -334,12 +204,14 @@ fn centered(rect: RECT, w: i32, h: i32) -> RECT {
     }
 }
 
-fn draw_button(root: HWND, item: &DRAWITEMSTRUCT, colors: Palette) {
+fn draw_button(item: &DRAWITEMSTRUCT, colors: Palette) {
     let hwnd = item.hwndItem;
     let id = item.CtlID as u16;
     let rect = item.rcItem;
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
-    let d = |n| n * dpi / 96;
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let scale = dpi as f32 / 96.0;
+    let d = |n: i32| n * dpi as i32 / 96;
+    let u = |n: f32| n * scale;
     let hover = HOVER.get();
     let hot = hover.control == hwnd;
     let pressed = (item.itemState.0 & ODS_SELECTED.0) != 0;
@@ -377,27 +249,29 @@ fn draw_button(root: HWND, item: &DRAWITEMSTRUCT, colors: Palette) {
             colors.background
         },
     );
+    let Some(surface) = Surface::from_dc(item.hDC) else {
+        return;
+    };
 
     if is_tab {
         let active = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_TABSTOP.0 != 0;
-        let surface = if active {
+        let color = if active {
             colors.active
         } else if hot || pressed {
             colors.hover
         } else {
             colors.field
         };
-        rounded(item.hDC, rect, d(11), surface, outline);
+        surface.rounded(rect, u(11.0), color, outline);
         let title = ui::text(hwnd);
         let badge = RECT {
             left: rect.left + d(8),
             right: rect.left + d(29),
             ..centered(rect, 0, d(21))
         };
-        rounded(
-            item.hDC,
+        surface.rounded(
             badge,
-            d(9),
+            u(9.0),
             if active {
                 colors.panel
             } else {
@@ -405,9 +279,19 @@ fn draw_button(root: HWND, item: &DRAWITEMSTRUCT, colors: Palette) {
             },
             None,
         );
-        if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } < 0 {
-            paint_glyph(item.hDC, badge, Glyph::Grid, colors.accent, d(14));
-        } else {
+        let express = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } < 0;
+        if express {
+            surface.glyph(badge, Glyph::Grid, colors.accent, u(14.0));
+        }
+        let close = close_rect(hwnd, rect);
+        if hot || focus {
+            if hot && hover.close {
+                surface.rounded(centered(close, d(20), d(20)), u(7.0), colors.field, None);
+            }
+            surface.glyph(close, Glyph::Close, colors.muted, u(17.0));
+        }
+        drop(surface);
+        if !express {
             let initial: String = title.chars().next().unwrap_or('•').to_uppercase().collect();
             label(
                 item.hDC,
@@ -417,7 +301,6 @@ fn draw_button(root: HWND, item: &DRAWITEMSTRUCT, colors: Palette) {
                 DT_CENTER,
             );
         }
-        let close = close_rect(hwnd, rect);
         label(
             item.hDC,
             RECT {
@@ -429,47 +312,20 @@ fn draw_button(root: HWND, item: &DRAWITEMSTRUCT, colors: Palette) {
             ink,
             DT_LEFT,
         );
-        if hot || focus {
-            if hot && hover.close {
-                rounded(
-                    item.hDC,
-                    centered(close, d(20), d(20)),
-                    d(7),
-                    colors.field,
-                    None,
-                );
-            }
-            paint_glyph(item.hDC, close, Glyph::Close, colors.muted, d(17));
-        }
         return;
     }
     if id == ui::BRAND_MARK {
-        let icon = HICON(unsafe { GetClassLongPtrW(root, GCLP_HICON) } as _);
-        let area = centered(rect, d(34), d(34));
-        unsafe {
-            let _ = DrawIconEx(
-                item.hDC,
-                area.left,
-                area.top,
-                icon,
-                d(34),
-                d(34),
-                0,
-                None,
-                DI_NORMAL,
-            );
-        }
+        surface.brand(centered(rect, d(34), d(34)));
         return;
     }
     if [ui::ADDRESS_FRAME, ui::SEARCH_FRAME].contains(&id) {
-        rounded(item.hDC, rect, d(16), colors.field, None);
+        surface.rounded(rect, u(16.0), colors.field, None);
         return;
     }
     if (ui::SHORTCUT_FIRST..ui::SHORTCUT_FIRST + 12).contains(&id) {
-        rounded(
-            item.hDC,
+        surface.rounded(
             rect,
-            d(14),
+            u(14.0),
             if hot || pressed {
                 colors.hover
             } else {
@@ -486,7 +342,8 @@ fn draw_button(root: HWND, item: &DRAWITEMSTRUCT, colors: Palette) {
             d(29),
             d(29),
         );
-        rounded(item.hDC, badge, d(10), colors.active, None);
+        surface.rounded(badge, u(10.0), colors.active, None);
+        drop(surface);
         let initial: String = title.chars().next().unwrap_or('•').to_uppercase().collect();
         label(item.hDC, badge, &initial, colors.accent, DT_CENTER);
         label(
@@ -523,18 +380,17 @@ fn draw_button(root: HWND, item: &DRAWITEMSTRUCT, colors: Palette) {
         Some(Action::New | Action::SubmitSearch | Action::SubmitAddress)
     );
     if hot || pressed || !in_toolbar || accent || focus {
-        let surface = if hot || pressed {
+        let color = if hot || pressed {
             colors.hover
         } else if accent {
             colors.active
         } else {
             colors.field
         };
-        rounded(item.hDC, rect, d(11), surface, outline);
+        surface.rounded(rect, u(11.0), color, outline);
     }
     if let Some(glyph) = glyph {
-        paint_glyph(
-            item.hDC,
+        surface.glyph(
             rect,
             glyph,
             if accent && !disabled {
@@ -542,9 +398,10 @@ fn draw_button(root: HWND, item: &DRAWITEMSTRUCT, colors: Palette) {
             } else {
                 ink
             },
-            d(19),
+            u(19.0),
         );
     } else {
+        drop(surface);
         label(item.hDC, rect, &ui::text(hwnd), ink, DT_CENTER);
     }
 }
