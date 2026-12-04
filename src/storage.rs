@@ -80,11 +80,14 @@ pub struct Profile {
     pub restore_session: bool,
     pub startup: Option<Startup>,
     pub compact: bool,
-    pub dark_ui: bool,
+    pub dark_theme: bool,
+    #[serde(skip_serializing)]
+    dark_ui: bool,
     pub block_ads: bool,
     pub web_search: bool,
     pub bottom_address: bool,
-    pub dark_sites: bool,
+    #[serde(skip_serializing)]
+    dark_sites: bool,
     pub performance: Performance,
 }
 
@@ -108,6 +111,7 @@ impl Default for Profile {
             restore_session: true,
             startup: None,
             compact: false,
+            dark_theme: false,
             dark_ui: false,
             block_ads: true,
             web_search: false,
@@ -166,6 +170,7 @@ impl Profile {
             ));
         }
         let mut profile: Self = serde_json::from_slice(&bytes)?;
+        profile.dark_theme |= profile.dark_ui || profile.dark_sites;
         profile.search = profile.search.min(SEARCH_ENGINES.len() - 1);
         if profile.home != EXPRESS && !allowed(&profile.home) {
             profile.home = EXPRESS.into();
@@ -267,5 +272,24 @@ mod tests {
         let profile: Profile =
             serde_json::from_str(r#"{"restore_session":false,"home":"https://ya.ru/"}"#).unwrap();
         assert_eq!(profile.restore_browser().active_tab().url, "https://ya.ru/");
+    }
+
+    #[test]
+    fn either_legacy_dark_setting_enables_the_unified_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        for old in [
+            r#"{"dark_ui":true,"dark_sites":false}"#,
+            r#"{"dark_ui":false,"dark_sites":true}"#,
+        ] {
+            let path = dir.path().join("profile.json");
+            fs::write(&path, old).unwrap();
+            let mut profile = Profile::load(dir.path()).unwrap();
+            assert!(profile.dark_theme);
+            profile.dark_theme = false;
+            profile.save(dir.path()).unwrap();
+            let saved = fs::read_to_string(path).unwrap();
+            assert!(!saved.contains("dark_ui") && !saved.contains("dark_sites"));
+            assert!(!Profile::load(dir.path()).unwrap().dark_theme);
+        }
     }
 }

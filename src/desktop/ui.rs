@@ -1,9 +1,12 @@
-use super::{chrome, wide, Action};
+use super::{
+    tabs::{Tabs, FIRST as TAB_FIRST},
+    wide, Action,
+};
 use crate::browser::Tab;
 use crate::storage::{Performance, Profile, Site, Startup, SEARCH_ENGINES};
 use std::cell::Cell;
 use windows::{
-    core::{w, Result, PCWSTR, PWSTR},
+    core::{w, Result, PCWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
         Graphics::Gdi::{
@@ -19,13 +22,44 @@ use windows::{
     },
 };
 
-pub const TABS: u16 = 100;
 pub const ADDRESS: u16 = 101;
 pub const SEARCH: u16 = 102;
 pub const LIST: u16 = 103;
 pub const ADDRESS_FRAME: u16 = 104;
 pub const SEARCH_FRAME: u16 = 105;
+pub const BRAND_MARK: u16 = 106;
 pub const SHORTCUT_FIRST: u16 = 200;
+
+pub fn is_tab_button(id: u16) -> bool {
+    (TAB_FIRST..TAB_FIRST + 50).contains(&id)
+}
+
+pub fn tab_id(hwnd: HWND) -> i32 {
+    (unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as i32).abs()
+}
+
+pub fn is_chrome_button(id: u16) -> bool {
+    is_tab_button(id)
+        || (SHORTCUT_FIRST..SHORTCUT_FIRST + 12).contains(&id)
+        || matches!(
+            Action::from_id(id),
+            Some(
+                Action::Back
+                    | Action::Forward
+                    | Action::Reload
+                    | Action::Home
+                    | Action::SubmitAddress
+                    | Action::SubmitSearch
+                    | Action::Menu
+                    | Action::New
+                    | Action::ListOpen
+                    | Action::ListRemove
+                    | Action::ListClose
+                    | Action::ScrollTabsLeft
+                    | Action::ScrollTabsRight
+            )
+        )
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -49,7 +83,7 @@ impl Page {
 
 pub struct Ui {
     pub window: HWND,
-    pub tabs: HWND,
+    tabs: Tabs,
     pub address: HWND,
     pub search: HWND,
     pub list: HWND,
@@ -61,11 +95,14 @@ pub struct Ui {
     go: HWND,
     menu: HWND,
     new_tab: HWND,
-    address_toggle: HWND,
+    overflow: [HWND; 2],
+    brand_mark: HWND,
     address_frame: HWND,
     search_frame: HWND,
     input_font: Cell<HFONT>,
     font_dpi: Cell<u32>,
+    interface_font: Cell<HFONT>,
+    brand_font: Cell<HFONT>,
     brand: HWND,
     search_go: HWND,
     shortcuts: [HWND; 12],
@@ -73,47 +110,33 @@ pub struct Ui {
     list_open: HWND,
     list_remove: HWND,
     list_close: HWND,
-    rendered_tabs: Vec<(i32, String)>,
     shortcut_count: usize,
 }
 
 impl Ui {
     pub fn new(window: HWND) -> Result<Self> {
-        let button = |title, action| {
-            child(
-                window,
-                w!("BUTTON"),
-                title,
-                action as u16,
-                WS_TABSTOP.0 | BS_OWNERDRAW as u32,
-            )
-        };
-        let back = button("←", Action::Back)?;
-        let forward = button("→", Action::Forward)?;
-        let reload = button("↻", Action::Reload)?;
+        let button = |title, action| owner_button(window, title, action as u16, true);
+        let back = button("Назад", Action::Back)?;
+        let forward = button("Вперёд", Action::Forward)?;
+        let reload = button("Обновить", Action::Reload)?;
         let home = button("Домой", Action::Home)?;
         let go = button("Перейти", Action::SubmitAddress)?;
         let menu = button("Меню", Action::Menu)?;
-        let new_tab = button("+", Action::New)?;
-        let address_toggle = button("Адрес", Action::FocusAddress)?;
+        let new_tab = button("Новая вкладка", Action::New)?;
+        let overflow = [
+            button("Вкладки слева", Action::ScrollTabsLeft)?,
+            button("Вкладки справа", Action::ScrollTabsRight)?,
+        ];
+        let brand_mark = owner_button(window, "", BRAND_MARK, false)?;
+        unsafe {
+            let _ = EnableWindow(brand_mark, false);
+        }
         let address_frame = child(window, w!("BUTTON"), "", ADDRESS_FRAME, BS_OWNERDRAW as u32)?;
         let search_frame = child(window, w!("BUTTON"), "", SEARCH_FRAME, BS_OWNERDRAW as u32)?;
         let search_go = button("Поиск", Action::SubmitSearch)?;
         let list_open = button("Открыть", Action::ListOpen)?;
         let list_remove = button("Удалить", Action::ListRemove)?;
         let list_close = button("Закрыть", Action::ListClose)?;
-        let tabs = child(
-            window,
-            WC_TABCONTROLW,
-            "",
-            TABS,
-            WS_TABSTOP.0
-                | WS_CLIPSIBLINGS.0
-                | TCS_SINGLELINE
-                | TCS_FOCUSONBUTTONDOWN
-                | TCS_FIXEDWIDTH
-                | TCS_OWNERDRAWFIXED,
-        )?;
         let address = child(
             window,
             w!("EDIT"),
@@ -156,7 +179,7 @@ impl Ui {
         send(search, EM_SETLIMITTEXT, WPARAM(8192), LPARAM(0));
         let ui = Self {
             window,
-            tabs,
+            tabs: Tabs::default(),
             address,
             search,
             list,
@@ -168,11 +191,14 @@ impl Ui {
             go,
             menu,
             new_tab,
-            address_toggle,
+            overflow,
+            brand_mark,
             address_frame,
             search_frame,
             input_font: Cell::new(HFONT::default()),
             font_dpi: Cell::new(0),
+            interface_font: Cell::new(HFONT::default()),
+            brand_font: Cell::new(HFONT::default()),
             brand,
             search_go,
             shortcuts,
@@ -180,7 +206,6 @@ impl Ui {
             list_open,
             list_remove,
             list_close,
-            rendered_tabs: Vec::new(),
             shortcut_count: 0,
         };
         ui.set_search_engine(0);
@@ -200,59 +225,18 @@ impl Ui {
     }
 
     pub fn update_tabs(&mut self, tabs: &[Tab], active: i32) {
-        if self.rendered_tabs.len() != tabs.len()
-            || self
-                .rendered_tabs
-                .iter()
-                .zip(tabs)
-                .any(|((id, _), tab)| *id != tab.id)
-        {
-            chrome::reset_hover(self.tabs);
-            send(self.tabs, TCM_DELETEALLITEMS, WPARAM(0), LPARAM(0));
-            self.rendered_tabs.clear();
-            for (index, tab) in tabs.iter().enumerate() {
-                self.write_tab(index, &tab.title, true);
-                self.rendered_tabs.push((tab.id, tab.title.clone()));
-            }
-        } else {
-            for (index, tab) in tabs.iter().enumerate() {
-                if self.rendered_tabs[index].1 != tab.title {
-                    self.write_tab(index, &tab.title, false);
-                    self.rendered_tabs[index].1.clone_from(&tab.title);
-                }
-            }
-        }
-        if let Some(index) = tabs.iter().position(|tab| tab.id == active) {
-            if send(self.tabs, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0 != index as isize {
-                send(self.tabs, TCM_SETCURSEL, WPARAM(index), LPARAM(0));
-            }
-        }
+        self.tabs
+            .update(self.window, tabs, active, self.interface_font.get());
     }
 
-    fn write_tab(&self, index: usize, title: &str, insert: bool) {
-        let mut text = wide(&abbreviate(title, 24));
-        let item = TCITEMW {
-            mask: TCIF_TEXT,
-            pszText: PWSTR(text.as_mut_ptr()),
-            ..Default::default()
-        };
-        let action = if insert {
-            TCM_INSERTITEMW
-        } else {
-            TCM_SETITEMW
-        };
-        send(
-            self.tabs,
-            action,
-            WPARAM(index),
-            LPARAM(&item as *const _ as isize),
-        );
+    pub fn scroll_tabs(&self, right: bool) {
+        self.tabs.scroll(right);
     }
 
     pub fn setup_shortcuts(&mut self, sites: &[Site]) {
         self.shortcut_count = sites.len();
         for (handle, site) in self.shortcuts.iter().zip(sites) {
-            set_text(*handle, &abbreviate(&site.title, 20));
+            set_text(*handle, &site.title);
         }
     }
 
@@ -295,7 +279,14 @@ impl Ui {
             let _ = EnableWindow(self.forward, forward);
             let _ = EnableWindow(self.reload, reload);
         }
-        set_text(self.reload, if loading { "×" } else { "↻" });
+        let caption = if loading {
+            "Остановить загрузку"
+        } else {
+            "Обновить"
+        };
+        if text(self.reload) != caption {
+            set_text(self.reload, caption);
+        }
     }
 
     pub fn focus_address(&self) {
@@ -317,38 +308,38 @@ impl Ui {
         }
     }
 
-    fn update_input_font(&self, dpi: u32) {
+    fn update_fonts(&self, dpi: u32) {
         if self.font_dpi.get() == dpi {
             return;
         }
-        let font = unsafe {
-            CreateFontW(
-                -(16 * dpi as i32 / 96),
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                0,
-                w!("Segoe UI"),
-            )
-        };
-        if font.0.is_null() {
-            return;
-        }
-        for edit in [self.address, self.search] {
-            send(edit, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-        }
         self.font_dpi.set(dpi);
-        let old = self.input_font.replace(font);
-        if !old.0.is_null() {
-            let _ = unsafe { DeleteObject(old.into()) };
+        let input = make_font(dpi, 16, 400);
+        let interface = make_font(dpi, 14, 400);
+        let brand = make_font(dpi, 41, 600);
+        for edit in [self.address, self.search] {
+            assign_font(edit, input);
+        }
+        for child in [
+            self.list,
+            self.status,
+            self.library_title,
+            self.list_open,
+            self.list_remove,
+            self.list_close,
+        ]
+        .into_iter()
+        .chain(self.shortcuts)
+        {
+            assign_font(child, interface);
+        }
+        self.tabs.set_font(interface);
+        assign_font(self.brand, brand);
+        for (slot, new) in [
+            (&self.input_font, input),
+            (&self.interface_font, interface),
+            (&self.brand_font, brand),
+        ] {
+            delete_font(slot.replace(new));
         }
     }
 
@@ -399,14 +390,14 @@ impl Ui {
             let _ = GetClientRect(self.window, &mut client);
         }
         let dpi = unsafe { GetDpiForWindow(self.window) }.max(96);
-        self.update_input_font(dpi);
+        self.update_fonts(dpi);
         let d = |value: i32| value * dpi as i32 / 96;
         let width = client.right;
         let height = client.bottom;
-        let top = d(34);
+        let top = d(42);
         let address_visible = !profile.compact || reveal_address;
         let bottom = profile.bottom_address && !profile.compact;
-        let toolbar = if address_visible { d(32) } else { 0 };
+        let toolbar = if address_visible { d(40) } else { 0 };
         let status_h = if show_status { d(26) } else { 0 };
         let toolbar_y = if bottom {
             height - toolbar - status_h
@@ -422,75 +413,34 @@ impl Ui {
             bottom: page_end.max(page_y),
         };
 
-        let tab_end = if profile.compact {
-            width - d(238)
-        } else {
-            width - d(6)
-        };
-        let tab_width = (tab_end - d(38)).min(d(148 * self.rendered_tabs.len() as i32 + 6));
-        place(self.new_tab, d(6), d(4), d(26), d(25), true);
-        place(self.tabs, d(38), d(3), tab_width, d(31), true);
-        send(
-            self.tabs,
-            TCM_SETITEMSIZE,
-            WPARAM(0),
-            LPARAM((d(25) << 16 | d(144)) as isize),
-        );
-
-        let controls_y = if profile.compact {
-            d(4)
-        } else {
-            toolbar_y + d(3)
-        };
-        let controls_x = if profile.compact {
-            width - d(232)
-        } else {
-            d(6)
-        };
-        for (handle, x) in [(self.back, 0), (self.forward, 29), (self.reload, 58)] {
-            place(handle, controls_x + d(x), controls_y, d(26), d(25), true);
+        for (i, button) in [self.back, self.forward, self.reload, self.home]
+            .into_iter()
+            .enumerate()
+        {
+            place(button, d(8 + i as i32 * 34), d(5), d(31), d(32), true);
         }
-        place(
-            self.home,
-            controls_x + d(87),
-            controls_y,
-            d(54),
-            d(25),
-            true,
-        );
-        place(
-            self.address_toggle,
-            width - d(87),
-            controls_y,
-            d(39),
-            d(25),
-            profile.compact,
-        );
-        place(
-            self.menu,
-            width - d(if profile.compact { 44 } else { 58 }),
-            controls_y,
-            d(if profile.compact { 38 } else { 52 }),
-            d(25),
-            true,
-        );
-        let address_y = toolbar_y + d(3);
-        let address_x = d(if profile.compact { 6 } else { 153 });
-        let go_x = width - d(if profile.compact { 72 } else { 125 });
+        let tab_x = d(150);
+        let plus_x = self
+            .tabs
+            .layout(tab_x, d(5), width - tab_x - d(86), d, self.overflow);
+        place(self.new_tab, plus_x, d(5), d(33), d(32), true);
+        place(self.menu, width - d(42), d(5), d(34), d(32), true);
+        let address_y = toolbar_y + d(4);
+        let go_x = width - d(43);
         self.input(
             self.address_frame,
             self.address,
             RECT {
-                left: address_x,
+                left: d(9),
                 top: address_y,
-                right: go_x - d(4),
-                bottom: address_y + d(25),
+                right: go_x - d(5),
+                bottom: address_y + d(31),
             },
             address_visible,
             d(21),
-            d(6),
+            d(13),
         );
-        place(self.go, go_x, address_y, d(62), d(25), address_visible);
+        place(self.go, go_x, address_y, d(34), d(31), address_visible);
         place(
             self.status,
             d(8),
@@ -502,41 +452,49 @@ impl Ui {
 
         let express = page == Page::Express;
         let library = !matches!(page, Page::Web | Page::Express);
-        let inner_width = (width - d(48)).min(d(600)).max(0);
+        let inner_width = (width - d(48)).min(d(584)).max(0);
         let left = (width - inner_width) / 2;
         let page_h = page_end - page_y;
-        let exp_y = page_y + d(if page_h >= d(420) { 70 } else { 18 });
-        place(self.brand, left, exp_y, inner_width, d(26), express);
-        let search_y = exp_y + d(34);
+        let exp_y = page_y + ((page_h - d(310)) / 4).clamp(d(12), d(116));
+        place(
+            self.brand_mark,
+            width / 2 - d(75),
+            exp_y + d(7),
+            d(36),
+            d(40),
+            express,
+        );
+        place(self.brand, width / 2 - d(36), exp_y, d(112), d(53), express);
+        let search_y = exp_y + d(63);
+        let search_go_x = left + inner_width - d(42);
         self.input(
             self.search_frame,
             self.search,
             RECT {
                 left,
                 top: search_y,
-                right: left + inner_width - d(90),
-                bottom: search_y + d(28),
+                right: search_go_x - d(5),
+                bottom: search_y + d(39),
             },
             express,
             d(21),
-            d(7),
+            d(14),
         );
-        place(
-            self.search_go,
-            left + inner_width - d(84),
-            search_y,
-            d(84),
-            d(28),
-            express,
-        );
-        let column = inner_width / 3;
+        place(self.search_go, search_go_x, search_y, d(42), d(39), express);
+        let columns = if self.shortcut_count < 4 {
+            self.shortcut_count.max(1) as i32
+        } else {
+            4
+        };
+        let gap = d(9);
+        let column = (inner_width - gap * (columns - 1)) / columns;
         for (index, handle) in self.shortcuts.iter().enumerate() {
             place(
                 *handle,
-                left + index as i32 % 3 * column,
-                exp_y + d(86 + index as i32 / 3 * 41),
-                column - d(6),
-                d(36),
+                left + index as i32 % columns * (column + gap),
+                search_y + d(55 + index as i32 / columns * 71),
+                column,
+                d(63),
                 express && index < self.shortcut_count,
             );
         }
@@ -664,13 +622,7 @@ impl Ui {
             profile.bottom_address,
             !profile.compact,
         );
-        appearance.item(Action::DarkUi, "Тёмный интерфейс", profile.dark_ui, true);
-        appearance.item(
-            Action::DarkSites,
-            "Тёмная тема сайтов",
-            profile.dark_sites,
-            true,
-        );
+        appearance.item(Action::DarkTheme, "Тёмная тема", profile.dark_theme, true);
         settings.submenu("Внешний вид", appearance);
         settings.item(
             Action::AdBlock,
@@ -712,21 +664,14 @@ impl Ui {
         menu.separator();
         menu.submenu("Настройки", settings);
         let mut anchor = RECT::default();
-        let bottom = profile.bottom_address && !profile.compact;
         unsafe {
             let _ = GetWindowRect(self.menu, &mut anchor);
             let _ = SetForegroundWindow(self.window);
-            let align = if bottom {
-                TPM_BOTTOMALIGN
-            } else {
-                TPM_TOPALIGN
-            };
-            let y = if bottom { anchor.top } else { anchor.bottom };
             let result = TrackPopupMenu(
                 menu.0,
-                TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY | align,
+                TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY | TPM_TOPALIGN,
                 anchor.right,
-                y,
+                anchor.bottom,
                 None,
                 self.window,
                 None,
@@ -738,10 +683,46 @@ impl Ui {
 
 impl Drop for Ui {
     fn drop(&mut self) {
-        let font = self.input_font.get();
-        if !font.0.is_null() {
-            let _ = unsafe { DeleteObject(font.into()) };
+        for font in [
+            self.input_font.get(),
+            self.interface_font.get(),
+            self.brand_font.get(),
+        ] {
+            delete_font(font);
         }
+    }
+}
+
+fn make_font(dpi: u32, size: i32, weight: i32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -(size * dpi as i32 / 96),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        )
+    }
+}
+
+fn assign_font(window: HWND, font: HFONT) {
+    if !font.0.is_null() {
+        send(window, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+    }
+}
+
+fn delete_font(font: HFONT) {
+    if !font.0.is_null() {
+        let _ = unsafe { DeleteObject(font.into()) };
     }
 }
 
@@ -797,6 +778,11 @@ impl Drop for Menu {
     }
 }
 
+pub fn owner_button(parent: HWND, title: &str, id: u16, tab_stop: bool) -> Result<HWND> {
+    let style = BS_OWNERDRAW as u32 | if tab_stop { WS_TABSTOP.0 } else { 0 };
+    child(parent, w!("BUTTON"), title, id, style)
+}
+
 fn child(parent: HWND, class: PCWSTR, title: &str, id: u16, style: u32) -> Result<HWND> {
     let title = wide(title);
     unsafe {
@@ -820,7 +806,7 @@ fn child(parent: HWND, class: PCWSTR, title: &str, id: u16, style: u32) -> Resul
     }
 }
 
-fn place(window: HWND, x: i32, y: i32, width: i32, height: i32, visible: bool) {
+pub fn place(window: HWND, x: i32, y: i32, width: i32, height: i32, visible: bool) {
     unsafe {
         if visible {
             let _ = MoveWindow(window, x, y, width.max(0), height.max(0), true);

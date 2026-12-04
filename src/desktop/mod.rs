@@ -1,4 +1,5 @@
 mod chrome;
+mod tabs;
 mod ui;
 mod web;
 
@@ -80,22 +81,23 @@ enum Action {
     GoogleWeb,
     StartupSession,
     BottomAddress,
-    DarkSites,
+    DarkTheme,
     AdBlock,
     SetHomeExpress,
     SetHomeCurrent,
     Compact,
-    DarkUi,
+    ScrollTabsLeft,
     StartupExpress,
     StartupHome,
     StartupCurrent,
     StartupAddress,
     HideAddress,
+    ScrollTabsRight,
 }
 
 impl Action {
     fn from_id(id: u16) -> Option<Self> {
-        (Self::Back as u16..=Self::HideAddress as u16)
+        (Self::Back as u16..=Self::ScrollTabsRight as u16)
             .contains(&id)
             .then(|| {
                 // The repr(u16) variants are contiguous in this range.
@@ -212,7 +214,7 @@ impl App {
     }
 
     fn start(&mut self, address: Option<String>) {
-        chrome::set_dark(self.ui.window, self.profile.dark_ui);
+        chrome::set_dark(self.ui.window, self.profile.dark_theme);
         self.ui.set_search_engine(self.profile.search);
         self.ui.setup_shortcuts(&self.profile.shortcuts);
         if let Some(address) = address {
@@ -455,7 +457,7 @@ impl App {
             Ok((mut view, url)) => {
                 if let Err(error) = view
                     .set_filtering(self.profile.block_ads)
-                    .and_then(|_| view.set_dark(self.profile.dark_sites))
+                    .and_then(|_| view.set_dark(self.profile.dark_theme))
                 {
                     self.status(&format!("Не удалось применить настройки WebView2: {error}"));
                 }
@@ -550,7 +552,7 @@ impl App {
             Event::ThemeFailed(id, generation, enabled, error)
                 if self.visible == Some(id)
                     && self.valid_view(id, generation)
-                    && enabled == self.profile.dark_sites =>
+                    && enabled == self.profile.dark_theme =>
             {
                 self.status(&format!("Не удалось переключить оформление сайта: {error}"));
             }
@@ -814,15 +816,12 @@ impl App {
                 }
             }
             Action::BottomAddress => self.profile.bottom_address = !self.profile.bottom_address,
-            Action::DarkUi => {
-                self.profile.dark_ui = !self.profile.dark_ui;
-                chrome::set_dark(self.ui.window, self.profile.dark_ui);
-            }
-            Action::DarkSites => {
-                self.profile.dark_sites = !self.profile.dark_sites;
+            Action::DarkTheme => {
+                self.profile.dark_theme = !self.profile.dark_theme;
+                chrome::set_dark(self.ui.window, self.profile.dark_theme);
                 let mut error = None;
                 for view in self.views.values() {
-                    if let Err(failure) = view.set_dark(self.profile.dark_sites) {
+                    if let Err(failure) = view.set_dark(self.profile.dark_theme) {
                         error = Some(failure);
                     }
                 }
@@ -957,6 +956,10 @@ impl App {
                 self.ui.focus_address();
             }
             Action::HideAddress => self.hide_address(),
+            Action::ScrollTabsLeft | Action::ScrollTabsRight => {
+                self.ui.scroll_tabs(action == Action::ScrollTabsRight);
+                self.layout();
+            }
             Action::New => self.command("new_express", 0, ""),
             Action::Close => self.command("close", self.browser.active, ""),
             Action::Reopen => self.command("reopen", 0, ""),
@@ -1079,11 +1082,7 @@ unsafe extern "system" fn window_proc(
                     app.action(action);
                 }
             }
-            WM_CLOSE_TAB => {
-                if let Some(tab) = app.browser.tabs.get(wparam.0) {
-                    app.command("close", tab.id, "");
-                }
-            }
+            WM_CLOSE_TAB => app.command("close", wparam.0 as i32, ""),
             WM_COMMAND => {
                 let id = wparam.0 as u16;
                 let code = (wparam.0 >> 16) as u16;
@@ -1104,20 +1103,11 @@ unsafe extern "system" fn window_proc(
                     {
                         app.command("navigate_reuse", 0, &site.url);
                     }
+                } else if ui::is_tab_button(id) && code == BN_CLICKED as u16 {
+                    app.command("select", ui::tab_id(HWND(lparam.0 as _)), "");
                 } else if code == BN_CLICKED as u16 {
                     if let Some(action) = Action::from_id(id) {
                         app.action(action);
-                    }
-                }
-            }
-            WM_NOTIFY => {
-                if let Some(header) = unsafe { (lparam.0 as *const NMHDR).as_ref() } {
-                    if header.hwndFrom == app.ui.tabs && header.code == TCN_SELCHANGE {
-                        let i =
-                            ui::send(app.ui.tabs, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
-                        if let Some(tab) = app.browser.tabs.get(i) {
-                            app.command("select", tab.id, "");
-                        }
                     }
                 }
             }
@@ -1177,6 +1167,14 @@ fn native_key(msg: &MSG, root: HWND) -> bool {
         web::pressed(VK_SHIFT.0),
         web::pressed(VK_MENU.0),
     );
+    if action.is_none() && ui::is_tab_button(unsafe { GetDlgCtrlID(msg.hwnd) } as u16) {
+        action = match msg.wParam.0 {
+            0x25 => Some(Action::PreviousTab),
+            0x27 => Some(Action::NextTab),
+            0x2e => Some(Action::Close),
+            _ => None,
+        };
+    }
     if action.is_none()
         && msg.wParam.0 == 0x1b
         && unsafe { GetDlgCtrlID(msg.hwnd) } == i32::from(ui::ADDRESS)
@@ -1223,7 +1221,7 @@ pub fn run() -> std::result::Result<(), Box<dyn Error>> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let controls = INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_TAB_CLASSES | ICC_STANDARD_CLASSES,
+            dwICC: ICC_STANDARD_CLASSES,
         };
         let _ = InitCommonControlsEx(&controls);
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
@@ -1276,15 +1274,14 @@ pub fn run() -> std::result::Result<(), Box<dyn Error>> {
             if result == 0 {
                 break;
             }
-            let native_control = msg.hwnd == window
-                || (GetDlgCtrlID(msg.hwnd) > 0 && GetParent(msg.hwnd).ok() == Some(window));
-            let tab_message = GetDlgCtrlID(msg.hwnd) == i32::from(ui::TABS)
-                && GetParent(msg.hwnd).ok() == Some(window)
-                && chrome::tab_input(msg.hwnd, window, &msg);
-            if !tab_message
-                && !(native_control
-                    && (native_key(&msg, window) || IsDialogMessageW(window, &msg).as_bool()))
-            {
+            let id = GetDlgCtrlID(msg.hwnd) as u16;
+            let native_control =
+                msg.hwnd == window || (id != 0 && GetParent(msg.hwnd).ok() == Some(window));
+            let handled = native_control
+                && ((ui::is_chrome_button(id) && chrome::button_input(window, &msg, id))
+                    || native_key(&msg, window)
+                    || IsDialogMessageW(window, &msg).as_bool());
+            if !handled {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

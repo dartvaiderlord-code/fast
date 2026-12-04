@@ -7,7 +7,7 @@ use windows::Win32::{
         Controls::*,
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::{
-            ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+            GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
         },
         WindowsAndMessaging::*,
     },
@@ -16,13 +16,14 @@ use windows::Win32::{
 #[derive(Clone, Copy)]
 struct Palette {
     background: COLORREF,
+    panel: COLORREF,
     field: COLORREF,
-    button: COLORREF,
     hover: COLORREF,
     active: COLORREF,
-    border: COLORREF,
+    accent: COLORREF,
     ink: COLORREF,
     muted: COLORREF,
+    disabled: COLORREF,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -30,25 +31,27 @@ const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 }
 
 const LIGHT: Palette = Palette {
-    background: rgb(245, 247, 250),
-    field: rgb(255, 255, 255),
-    button: rgb(232, 237, 244),
-    hover: rgb(219, 228, 239),
-    active: rgb(217, 232, 249),
-    border: rgb(183, 196, 213),
-    ink: rgb(28, 40, 57),
-    muted: rgb(108, 122, 141),
+    background: rgb(250, 251, 252),
+    panel: rgb(244, 247, 250),
+    field: rgb(235, 240, 245),
+    hover: rgb(222, 232, 241),
+    active: rgb(219, 237, 248),
+    accent: rgb(20, 104, 146),
+    ink: rgb(24, 35, 47),
+    muted: rgb(79, 98, 119),
+    disabled: rgb(151, 164, 180),
 };
 
 const DARK: Palette = Palette {
-    background: rgb(25, 31, 40),
-    field: rgb(33, 42, 53),
-    button: rgb(42, 51, 64),
-    hover: rgb(59, 73, 91),
-    active: rgb(40, 68, 95),
-    border: rgb(69, 86, 107),
-    ink: rgb(231, 239, 249),
-    muted: rgb(152, 168, 187),
+    background: rgb(21, 25, 30),
+    panel: rgb(27, 32, 39),
+    field: rgb(37, 44, 53),
+    hover: rgb(49, 60, 72),
+    active: rgb(25, 61, 77),
+    accent: rgb(86, 204, 248),
+    ink: rgb(230, 237, 243),
+    muted: rgb(164, 175, 189),
+    disabled: rgb(104, 116, 131),
 };
 
 struct Brush(HBRUSH);
@@ -65,10 +68,16 @@ impl Drop for Brush {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Hover {
+    control: HWND,
+    close: bool,
+}
+
 thread_local! {
     static DARK_MODE: Cell<bool> = const { Cell::new(false) };
-    static HOT_TAB: Cell<Option<usize>> = const { Cell::new(None) };
-    static PRESSED_CLOSE: Cell<Option<usize>> = const { Cell::new(None) };
+    static HOVER: Cell<Hover> = Cell::new(Hover::default());
+    static PRESSED_CLOSE: Cell<HWND> = Cell::new(HWND::default());
     static PAINT_BRUSHES: [Brush; 4] = [
         Brush::new(LIGHT.background), Brush::new(LIGHT.field),
         Brush::new(DARK.background), Brush::new(DARK.field),
@@ -114,6 +123,9 @@ pub fn paint_message(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
             PAINT_BRUSHES.with(|brushes| unsafe {
                 FillRect(dc, &rect, brushes[if DARK_MODE.get() { 2 } else { 0 }].0);
             });
+            let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
+            rect.bottom = rect.bottom.min(42 * dpi / 96);
+            fill(dc, &rect, colors.panel);
             Some(LRESULT(1))
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX => {
@@ -135,12 +147,20 @@ pub fn paint_message(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<L
         }
         WM_DRAWITEM => {
             let item = unsafe { (lp.0 as *const DRAWITEMSTRUCT).as_ref()? };
-            if item.CtlID == u32::from(ui::TABS) && item.itemID != u32::MAX {
-                draw_tab(item, colors);
-            } else if item.CtlType == ODT_BUTTON {
-                draw_button(item, colors);
-            } else {
+            if item.CtlType != ODT_BUTTON {
                 return None;
+            }
+            let font = ui::send(item.hwndItem, WM_GETFONT, WPARAM(0), LPARAM(0));
+            let previous = if font.0 != 0 {
+                unsafe { SelectObject(item.hDC, HGDIOBJ(font.0 as _)) }
+            } else {
+                HGDIOBJ::default()
+            };
+            draw_button(window, item, colors);
+            if !previous.0.is_null() {
+                unsafe {
+                    SelectObject(item.hDC, previous);
+                }
             }
             Some(LRESULT(1))
         }
@@ -155,7 +175,33 @@ fn fill(dc: HDC, rect: &RECT, color: COLORREF) {
     }
 }
 
-fn label(dc: HDC, rect: &mut RECT, text: &str, ink: COLORREF, align: DRAW_TEXT_FORMAT) {
+fn rounded(dc: HDC, rect: RECT, radius: i32, color: COLORREF, outline: Option<COLORREF>) {
+    if rect.left >= rect.right || rect.top >= rect.bottom {
+        return;
+    }
+    let brush = Brush::new(color);
+    unsafe {
+        let pen = outline.map(|color| CreatePen(PS_SOLID, 1, color));
+        let before_brush = SelectObject(dc, brush.0.into());
+        let before_pen = SelectObject(dc, pen.map_or_else(|| GetStockObject(NULL_PEN), Into::into));
+        let _ = RoundRect(
+            dc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            radius * 2,
+            radius * 2,
+        );
+        SelectObject(dc, before_pen);
+        SelectObject(dc, before_brush);
+        if let Some(pen) = pen {
+            let _ = DeleteObject(pen.into());
+        }
+    }
+}
+
+fn label(dc: HDC, mut rect: RECT, text: &str, ink: COLORREF, align: DRAW_TEXT_FORMAT) {
     let mut buffer: Vec<_> = text.encode_utf16().collect();
     unsafe {
         SetTextColor(dc, ink);
@@ -163,224 +209,447 @@ fn label(dc: HDC, rect: &mut RECT, text: &str, ink: COLORREF, align: DRAW_TEXT_F
         DrawTextW(
             dc,
             &mut buffer,
-            rect,
+            &mut rect,
             DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | align,
         );
     }
 }
 
-fn draw_button(item: &DRAWITEMSTRUCT, colors: Palette) {
-    let target = item.hwndItem;
-    let frame = [ui::ADDRESS_FRAME, ui::SEARCH_FRAME].contains(&(item.CtlID as u16));
-    let selected = (item.itemState.0 & ODS_SELECTED.0) != 0;
-    let disabled = (item.itemState.0 & ODS_DISABLED.0) != 0;
-    fill(
-        item.hDC,
-        &item.rcItem,
-        if frame {
-            colors.field
-        } else if selected {
-            colors.hover
-        } else {
-            colors.button
-        },
-    );
-    let border = Brush::new(colors.border);
+#[derive(Clone, Copy)]
+enum Glyph {
+    Back,
+    Forward,
+    Home,
+    Reload,
+    Plus,
+    Close,
+    Menu,
+    Search,
+    Grid,
+    Left,
+    Right,
+}
+
+fn paint_glyph(dc: HDC, rect: RECT, glyph: Glyph, ink: COLORREF, size: i32) {
+    let x = (rect.left + rect.right) / 2;
+    let y = (rect.top + rect.bottom) / 2;
+    let px = |u, v| POINT {
+        x: x + u * size / 20,
+        y: y + v * size / 20,
+    };
+    let path = |points: &[(i32, i32)]| {
+        let mut vertices = [POINT::default(); 10];
+        for (target, &(u, v)) in vertices.iter_mut().zip(points) {
+            *target = px(u, v);
+        }
+        unsafe {
+            let _ = Polyline(dc, &vertices[..points.len()]);
+        }
+    };
     unsafe {
-        FrameRect(item.hDC, &item.rcItem, border.0);
-    }
-    if frame {
-        return;
-    }
-    let mut rect = item.rcItem;
-    let ink = if disabled { colors.muted } else { colors.ink };
-    label(item.hDC, &mut rect, &ui::text(target), ink, DT_CENTER);
-    if (item.itemState.0 & ODS_FOCUS.0) != 0 {
-        rect.left += 2;
-        rect.right -= 2;
-        rect.top += 2;
-        rect.bottom -= 2;
-        let _ = unsafe { DrawFocusRect(item.hDC, &rect) };
+        let pen = CreatePen(PS_SOLID, (size / 9).max(1), ink);
+        let previous = SelectObject(dc, pen.into());
+        match glyph {
+            Glyph::Back | Glyph::Forward => {
+                let s = if matches!(glyph, Glyph::Forward) {
+                    1
+                } else {
+                    -1
+                };
+                path(&[(-7 * s, 0), (7 * s, 0)]);
+                path(&[(0, -6), (7 * s, 0), (0, 6)]);
+            }
+            Glyph::Home => {
+                path(&[(-8, -1), (0, -8), (8, -1)]);
+                path(&[
+                    (-6, -2),
+                    (-6, 7),
+                    (-2, 7),
+                    (-2, 2),
+                    (2, 2),
+                    (2, 7),
+                    (6, 7),
+                    (6, -2),
+                ]);
+            }
+            Glyph::Reload => {
+                path(&[
+                    (6, -4),
+                    (2, -7),
+                    (-3, -7),
+                    (-7, -3),
+                    (-7, 3),
+                    (-3, 7),
+                    (3, 7),
+                    (7, 4),
+                ]);
+                path(&[(6, -8), (6, -3), (1, -3)]);
+            }
+            Glyph::Plus => {
+                path(&[(-7, 0), (7, 0)]);
+                path(&[(0, -7), (0, 7)]);
+            }
+            Glyph::Close => {
+                path(&[(-5, -5), (5, 5)]);
+                path(&[(5, -5), (-5, 5)]);
+            }
+            Glyph::Menu => {
+                for v in [-5, 0, 5] {
+                    path(&[(-1, v), (2, v)]);
+                }
+            }
+            Glyph::Search => {
+                let top = px(-7, -7);
+                let end = px(4, 4);
+                let before = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                let _ = Ellipse(dc, top.x, top.y, end.x, end.y);
+                SelectObject(dc, before);
+                path(&[(3, 3), (7, 7)]);
+            }
+            Glyph::Grid => {
+                let before = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                for (u, v) in [(-7, -7), (1, -7), (-7, 1), (1, 1)] {
+                    let a = px(u, v);
+                    let b = px(u + 6, v + 6);
+                    let _ = Rectangle(dc, a.x, a.y, b.x, b.y);
+                }
+                SelectObject(dc, before);
+            }
+            Glyph::Left => path(&[(3, -6), (-3, 0), (3, 6)]),
+            Glyph::Right => path(&[(-3, -6), (3, 0), (-3, 6)]),
+        }
+        SelectObject(dc, previous);
+        let _ = DeleteObject(pen.into());
     }
 }
 
-fn draw_tab(item: &DRAWITEMSTRUCT, colors: Palette) {
-    let hot = HOT_TAB.get() == Some(item.itemID as usize);
-    let active =
-        ui::send(item.hwndItem, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0 == item.itemID as isize;
-    let mut rect = item.rcItem;
+fn centered(rect: RECT, w: i32, h: i32) -> RECT {
+    let left = (rect.left + rect.right - w) / 2;
+    let top = (rect.top + rect.bottom - h) / 2;
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
+fn draw_button(root: HWND, item: &DRAWITEMSTRUCT, colors: Palette) {
+    let hwnd = item.hwndItem;
+    let id = item.CtlID as u16;
+    let rect = item.rcItem;
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
+    let d = |n| n * dpi / 96;
+    let hover = HOVER.get();
+    let hot = hover.control == hwnd;
+    let pressed = (item.itemState.0 & ODS_SELECTED.0) != 0;
+    let disabled = (item.itemState.0 & ODS_DISABLED.0) != 0;
+    let focus =
+        (item.itemState.0 & ODS_FOCUS.0) != 0 && (item.itemState.0 & ODS_NOFOCUSRECT.0) == 0;
+    let outline = focus.then_some(colors.accent);
+    let ink = if disabled {
+        colors.disabled
+    } else {
+        colors.ink
+    };
+    let is_tab = ui::is_tab_button(id);
+    let action = Action::from_id(id);
+    let in_toolbar = is_tab
+        || matches!(
+            action,
+            Some(
+                Action::Back
+                    | Action::Forward
+                    | Action::Reload
+                    | Action::Home
+                    | Action::New
+                    | Action::Menu
+                    | Action::ScrollTabsLeft
+                    | Action::ScrollTabsRight
+            )
+        );
     fill(
         item.hDC,
         &rect,
-        if active {
-            colors.active
-        } else if hot {
-            colors.hover
+        if in_toolbar {
+            colors.panel
         } else {
-            colors.button
+            colors.background
         },
     );
-    let close = close_rect(item.hwndItem, rect);
-    rect.left += scale(item.hwndItem, 7);
-    rect.right = close.left - scale(item.hwndItem, 3);
-    let mut buffer = [0u16; 128];
-    let text = TCITEMW {
-        mask: TCIF_TEXT,
-        pszText: windows::core::PWSTR(buffer.as_mut_ptr()),
-        cchTextMax: buffer.len() as i32,
-        ..Default::default()
+
+    if is_tab {
+        let active = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_TABSTOP.0 != 0;
+        let surface = if active {
+            colors.active
+        } else if hot || pressed {
+            colors.hover
+        } else {
+            colors.field
+        };
+        rounded(item.hDC, rect, d(11), surface, outline);
+        let title = ui::text(hwnd);
+        let badge = RECT {
+            left: rect.left + d(8),
+            right: rect.left + d(29),
+            ..centered(rect, 0, d(21))
+        };
+        rounded(
+            item.hDC,
+            badge,
+            d(9),
+            if active {
+                colors.panel
+            } else {
+                colors.background
+            },
+            None,
+        );
+        if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } < 0 {
+            paint_glyph(item.hDC, badge, Glyph::Grid, colors.accent, d(14));
+        } else {
+            let initial: String = title.chars().next().unwrap_or('•').to_uppercase().collect();
+            label(
+                item.hDC,
+                badge,
+                &initial,
+                if active { colors.accent } else { colors.muted },
+                DT_CENTER,
+            );
+        }
+        let close = close_rect(hwnd, rect);
+        label(
+            item.hDC,
+            RECT {
+                left: badge.right + d(7),
+                right: close.left - d(3),
+                ..rect
+            },
+            &title,
+            ink,
+            DT_LEFT,
+        );
+        if hot || focus {
+            if hot && hover.close {
+                rounded(
+                    item.hDC,
+                    centered(close, d(20), d(20)),
+                    d(7),
+                    colors.field,
+                    None,
+                );
+            }
+            paint_glyph(item.hDC, close, Glyph::Close, colors.muted, d(17));
+        }
+        return;
+    }
+    if id == ui::BRAND_MARK {
+        let icon = HICON(unsafe { GetClassLongPtrW(root, GCLP_HICON) } as _);
+        let area = centered(rect, d(34), d(34));
+        unsafe {
+            let _ = DrawIconEx(
+                item.hDC,
+                area.left,
+                area.top,
+                icon,
+                d(34),
+                d(34),
+                0,
+                None,
+                DI_NORMAL,
+            );
+        }
+        return;
+    }
+    if [ui::ADDRESS_FRAME, ui::SEARCH_FRAME].contains(&id) {
+        rounded(item.hDC, rect, d(16), colors.field, None);
+        return;
+    }
+    if (ui::SHORTCUT_FIRST..ui::SHORTCUT_FIRST + 12).contains(&id) {
+        rounded(
+            item.hDC,
+            rect,
+            d(14),
+            if hot || pressed {
+                colors.hover
+            } else {
+                colors.field
+            },
+            outline,
+        );
+        let title = ui::text(hwnd);
+        let badge = centered(
+            RECT {
+                bottom: d(47),
+                ..rect
+            },
+            d(29),
+            d(29),
+        );
+        rounded(item.hDC, badge, d(10), colors.active, None);
+        let initial: String = title.chars().next().unwrap_or('•').to_uppercase().collect();
+        label(item.hDC, badge, &initial, colors.accent, DT_CENTER);
+        label(
+            item.hDC,
+            RECT {
+                left: d(8),
+                right: rect.right - d(8),
+                top: d(42),
+                ..rect
+            },
+            &title,
+            ink,
+            DT_CENTER,
+        );
+        return;
+    }
+    let glyph = match action {
+        Some(Action::Back) => Some(Glyph::Back),
+        Some(Action::Forward | Action::SubmitAddress) => Some(Glyph::Forward),
+        Some(Action::Home) => Some(Glyph::Home),
+        Some(Action::Reload) if ui::text(hwnd) == "Остановить загрузку" => {
+            Some(Glyph::Close)
+        }
+        Some(Action::Reload) => Some(Glyph::Reload),
+        Some(Action::Menu) => Some(Glyph::Menu),
+        Some(Action::New) => Some(Glyph::Plus),
+        Some(Action::SubmitSearch) => Some(Glyph::Search),
+        Some(Action::ScrollTabsLeft) => Some(Glyph::Left),
+        Some(Action::ScrollTabsRight) => Some(Glyph::Right),
+        _ => None,
     };
-    ui::send(
-        item.hwndItem,
-        TCM_GETITEMW,
-        WPARAM(item.itemID as usize),
-        LPARAM(&text as *const _ as isize),
+    let accent = matches!(
+        action,
+        Some(Action::New | Action::SubmitSearch | Action::SubmitAddress)
     );
-    let length = buffer
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(buffer.len());
-    label(
-        item.hDC,
-        &mut rect,
-        &String::from_utf16_lossy(&buffer[..length]),
-        colors.ink,
-        DT_LEFT,
-    );
-    if hot {
-        let mut close = close;
-        label(item.hDC, &mut close, "×", colors.ink, DT_CENTER);
+    if hot || pressed || !in_toolbar || accent || focus {
+        let surface = if hot || pressed {
+            colors.hover
+        } else if accent {
+            colors.active
+        } else {
+            colors.field
+        };
+        rounded(item.hDC, rect, d(11), surface, outline);
+    }
+    if let Some(glyph) = glyph {
+        paint_glyph(
+            item.hDC,
+            rect,
+            glyph,
+            if accent && !disabled {
+                colors.accent
+            } else {
+                ink
+            },
+            d(19),
+        );
+    } else {
+        label(item.hDC, rect, &ui::text(hwnd), ink, DT_CENTER);
     }
 }
 
-fn scale(hwnd: HWND, n: i32) -> i32 {
-    n * unsafe { GetDpiForWindow(hwnd) }.max(96) as i32 / 96
-}
-
-fn close_rect(tabs: HWND, item: RECT) -> RECT {
-    let right = item.right - scale(tabs, 3);
+fn close_rect(hwnd: HWND, item: RECT) -> RECT {
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
+    let right = item.right - 5 * dpi / 96;
     RECT {
-        left: right - scale(tabs, 22),
+        left: right - 25 * dpi / 96,
         right,
         top: item.top,
         bottom: item.bottom,
     }
 }
 
-fn invalidate_tab(tabs: HWND, index: usize) {
-    if let Some(rect) = tab_rect(tabs, index) {
-        unsafe {
-            let _ = InvalidateRect(Some(tabs), Some(&rect), false);
+fn update_hover(hover: Hover) {
+    let previous = HOVER.replace(hover);
+    if previous == hover {
+        return;
+    }
+    for hwnd in [previous.control, hover.control] {
+        if !hwnd.0.is_null() {
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+        }
+        if previous.control == hover.control {
+            break;
         }
     }
 }
 
-pub fn reset_hover(tabs: HWND) {
-    if let Some(old) = HOT_TAB.replace(None) {
-        invalidate_tab(tabs, old);
+pub fn forget_button(hwnd: HWND) {
+    if HOVER.get().control == hwnd {
+        update_hover(Hover::default());
+    }
+    if PRESSED_CLOSE.get() == hwnd {
+        PRESSED_CLOSE.set(HWND::default());
     }
 }
 
-fn update_hover(tabs: HWND, index: Option<usize>) {
-    let old = HOT_TAB.replace(index);
-    if old == index {
-        return;
-    }
-    for changed in [old, index].into_iter().flatten() {
-        invalidate_tab(tabs, changed);
-    }
-}
-
-fn tab_rect(tabs: HWND, index: usize) -> Option<RECT> {
+fn close_hit(hwnd: HWND, point: POINT) -> bool {
     let mut rect = RECT::default();
-    (ui::send(
-        tabs,
-        TCM_GETITEMRECT,
-        WPARAM(index),
-        LPARAM(&mut rect as *mut _ as isize),
-    )
-    .0 != 0)
-        .then_some(rect)
+    let _ = unsafe { GetClientRect(hwnd, &mut rect) };
+    let hit = close_rect(hwnd, rect);
+    point.x >= hit.left && point.x < hit.right && point.y >= hit.top && point.y < hit.bottom
 }
 
-fn tab_hit(tabs: HWND, point: POINT) -> Option<(usize, bool)> {
-    let mut hit = TCHITTESTINFO {
-        pt: point,
-        ..Default::default()
-    };
-    let id = ui::send(
-        tabs,
-        TCM_HITTEST,
-        WPARAM(0),
-        LPARAM(&mut hit as *mut _ as isize),
-    )
-    .0;
-    let index = usize::try_from(id).ok()?;
-    let rect = close_rect(tabs, tab_rect(tabs, index)?);
-    Some((
-        index,
-        point.x >= rect.left
-            && point.x < rect.right
-            && point.y >= rect.top
-            && point.y < rect.bottom,
-    ))
-}
-
-pub fn tab_input(tabs: HWND, root: HWND, msg: &MSG) -> bool {
+pub fn button_input(root: HWND, msg: &MSG, id: u16) -> bool {
+    let hwnd = msg.hwnd;
+    let is_tab = ui::is_tab_button(id);
     let point = POINT {
         x: i32::from(msg.lParam.0 as i16),
         y: i32::from((msg.lParam.0 >> 16) as i16),
     };
+    let post = |message, argument| unsafe {
+        let _ = PostMessageW(Some(root), message, WPARAM(argument), LPARAM(0));
+    };
     match msg.message {
         WM_MOUSEMOVE => {
-            if HOT_TAB.get().is_none() {
+            if HOVER.get().control != hwnd {
                 let mut tracking = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
-                    hwndTrack: tabs,
+                    hwndTrack: hwnd,
                     dwHoverTime: 0,
                 };
                 let _ = unsafe { TrackMouseEvent(&mut tracking) };
             }
-            update_hover(tabs, tab_hit(tabs, point).map(|(index, _)| index));
+            update_hover(Hover {
+                control: hwnd,
+                close: is_tab && close_hit(hwnd, point),
+            });
         }
-        WM_MOUSELEAVE => reset_hover(tabs),
-        WM_LBUTTONDOWN => {
-            if let Some((index, true)) = tab_hit(tabs, point) {
-                update_hover(tabs, Some(index));
-                PRESSED_CLOSE.set(Some(index));
-                unsafe {
-                    SetCapture(tabs);
-                }
-                return true;
+        WM_MOUSELEAVE if HOVER.get().control == hwnd => update_hover(Hover::default()),
+        WM_LBUTTONDOWN if is_tab && close_hit(hwnd, point) => {
+            update_hover(Hover {
+                control: hwnd,
+                close: true,
+            });
+            PRESSED_CLOSE.set(hwnd);
+            unsafe {
+                SetCapture(hwnd);
             }
+            return true;
         }
-        WM_LBUTTONUP => {
-            if let Some(index) = PRESSED_CLOSE.take() {
+        WM_LBUTTONUP if is_tab && PRESSED_CLOSE.get() == hwnd => {
+            PRESSED_CLOSE.set(HWND::default());
+            if unsafe { GetCapture() } == hwnd {
                 let _ = unsafe { ReleaseCapture() };
-                if tab_hit(tabs, point) == Some((index, true)) {
-                    let _ =
-                        unsafe { PostMessageW(Some(root), WM_CLOSE_TAB, WPARAM(index), LPARAM(0)) };
+                if close_hit(hwnd, point) {
+                    post(WM_CLOSE_TAB, ui::tab_id(hwnd) as usize);
                 }
-                return true;
             }
+            return true;
         }
-        WM_CAPTURECHANGED => PRESSED_CLOSE.set(None),
-        WM_MBUTTONUP => {
-            if let Some((index, _)) = tab_hit(tabs, point) {
-                let _ = unsafe { PostMessageW(Some(root), WM_CLOSE_TAB, WPARAM(index), LPARAM(0)) };
-                return true;
-            }
+        WM_MBUTTONUP if is_tab => {
+            post(WM_CLOSE_TAB, ui::tab_id(hwnd) as usize);
+            return true;
         }
-        WM_KEYDOWN if msg.wParam.0 == 0x2e => {
-            let _ = unsafe {
-                PostMessageW(
-                    Some(root),
-                    WM_ACTION,
-                    WPARAM(Action::Close as usize),
-                    LPARAM(0),
-                )
+        WM_MOUSEWHEEL if is_tab => {
+            let action = if (msg.wParam.0 >> 16) as i16 > 0 {
+                Action::ScrollTabsLeft
+            } else {
+                Action::ScrollTabsRight
             };
+            post(WM_ACTION, action as usize);
             return true;
         }
         _ => {}

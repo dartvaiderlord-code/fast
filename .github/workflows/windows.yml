@@ -37,6 +37,12 @@ jobs:
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
       - name: Exercise the native app and WebView2
         run: ./tests/smoke.ps1 -Executable target/x86_64-pc-windows-msvc/release/Rusty.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rusty-windows-preview
+          path: ${{ runner.temp }}/rusty-previews/
+          if-no-files-found: ignore
       - name: Package Windows build
         run: |
           $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json

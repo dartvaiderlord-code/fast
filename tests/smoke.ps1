@@ -47,15 +47,39 @@ function Send-WindowMessage($Window, [uint32]$Message, [int]$Argument = 0) {
     }
 }
 
-function Wait-PageBrightness($Window, [bool]$Dark) {
+function Wait-PageBrightness($Window, [bool]$Dark, [int]$X = 310, [int]$Y = 265) {
     for ($i = 0; $i -lt 40; $i++) {
-        $brightness = [RustyTestWindow]::SampleBrightness($Window, 310, 265)
+        $brightness = [RustyTestWindow]::SampleBrightness($Window, $X, $Y)
         if ($brightness -ge 0 -and (($Dark -and $brightness -lt 110) -or (-not $Dark -and $brightness -gt 220))) {
             return
         }
         Start-Sleep -Milliseconds 200
     }
-    throw "Unexpected page brightness $brightness (dark=$Dark)"
+    throw "Unexpected brightness $brightness at ($X, $Y), expected dark=$Dark"
+}
+
+function Save-Preview($Window, [string]$Name) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -AssemblyName System.Drawing
+        $rect = New-Object 'RustyTestWindow+Rect'
+        if (-not [RustyTestWindow]::GetWindowRect($Window, [ref]$rect)) { return }
+        $monitor = [System.Windows.Forms.Screen]::FromHandle($Window).WorkingArea
+        $area = [System.Drawing.Rectangle]::Intersect(
+            $monitor, [System.Drawing.Rectangle]::FromLTRB($rect.Left, $rect.Top, $rect.Right, $rect.Bottom))
+        $bitmap = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
+        try {
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            try {
+                $graphics.CopyFromScreen($area.X, $area.Y, 0, 0, $area.Size)
+                $dir = Join-Path $env:RUNNER_TEMP 'rusty-previews'
+                New-Item -Path $dir -ItemType Directory -Force | Out-Null
+                $bitmap.Save((Join-Path $dir "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            } finally { $graphics.Dispose() }
+        } finally { $bitmap.Dispose() }
+    } catch {
+        Write-Warning "Could not capture the browser window: $_"
+    }
 }
 
 function Set-Address($Window, $Text) {
@@ -121,20 +145,25 @@ try {
     Wait-Title $rusty 'Rusty Fixture Next'
     $window = $rusty.MainWindowHandle
     $address = [RustyTestWindow]::GetDlgItem($window, 101)
-    $tabs = [RustyTestWindow]::GetDlgItem($window, 100)
+    $firstTab = [RustyTestWindow]::GetDlgItem($window, 300)
+    $lastTab = [RustyTestWindow]::GetDlgItem($window, 301)
     $plus = [RustyTestWindow]::GetDlgItem($window, 1006)
+    $home = [RustyTestWindow]::GetDlgItem($window, 1003)
     Send-WindowMessage $window 0x0111 1037
     Start-Sleep -Milliseconds 300
     if ([RustyTestWindow]::IsWindowVisible($address)) { throw 'Compact address row remained visible' }
+    if ([RustyTestWindow]::GetDlgItem($window, 1009) -ne [IntPtr]::Zero) { throw 'Address button still exists' }
     $plusRect = New-Object 'RustyTestWindow+Rect'
-    $tabRect = New-Object 'RustyTestWindow+Rect'
-    $menuRect = New-Object 'RustyTestWindow+Rect'
-    $menu = [RustyTestWindow]::GetDlgItem($window, 1005)
+    $firstRect = New-Object 'RustyTestWindow+Rect'
+    $lastRect = New-Object 'RustyTestWindow+Rect'
+    $homeRect = New-Object 'RustyTestWindow+Rect'
     if (-not [RustyTestWindow]::GetWindowRect($plus, [ref]$plusRect) -or
-        -not [RustyTestWindow]::GetWindowRect($tabs, [ref]$tabRect) -or
-        -not [RustyTestWindow]::GetWindowRect($menu, [ref]$menuRect) -or
-        $plusRect.Right -gt $tabRect.Left -or $menuRect.Top -ge $tabRect.Bottom) {
-        throw 'Plus or compact controls are outside the tab row'
+        -not [RustyTestWindow]::GetWindowRect($firstTab, [ref]$firstRect) -or
+        -not [RustyTestWindow]::GetWindowRect($lastTab, [ref]$lastRect) -or
+        -not [RustyTestWindow]::GetWindowRect($home, [ref]$homeRect) -or
+        $plusRect.Left -lt $lastRect.Right -or $homeRect.Right -gt $firstRect.Left -or
+        $plusRect.Top -ne $firstRect.Top -or $homeRect.Top -ne $firstRect.Top) {
+        throw 'Expected Home followed by tabs, then Plus on the same row'
     }
     Send-WindowMessage $window 0x0111 1009
     Start-Sleep -Milliseconds 200
@@ -148,20 +177,29 @@ try {
     Send-WindowMessage $window 0x0111 1033
     Wait-Title $rusty 'Rusty Theme Dark'
     Wait-PageBrightness $window $true
+    Wait-PageBrightness $firstTab $true 6 16
     Send-WindowMessage $window 0x0111 1033
     Wait-PageBrightness $window $false
-    Write-Host 'Dark mode changed the actual pixels of a page with fixed white CSS and switched back.'
+    Wait-PageBrightness $firstTab $false 6 16
+    Write-Host 'The same theme setting changed pixels of the browser tab and a page with fixed white CSS.'
 
-    $dpi = [RustyTestWindow]::GetDpiForWindow($tabs)
-    $clickX = [int](133 * $dpi / 96)
+    $dpi = [RustyTestWindow]::GetDpiForWindow($firstTab)
+    $clickX = ($firstRect.Right - $firstRect.Left) - [int](17 * $dpi / 96)
     $clickY = [int](14 * $dpi / 96)
     $point = [IntPtr](($clickY -shl 16) -bor $clickX)
     foreach ($message in @(0x0200, 0x0201, 0x0202)) {
-        if (-not [RustyTestWindow]::PostMessage($tabs, $message, [IntPtr]::Zero, $point)) {
+        if (-not [RustyTestWindow]::PostMessage($firstTab, $message, [IntPtr]::Zero, $point)) {
             throw "Tab hover/click message $message failed"
         }
     }
     Wait-Title $rusty 'Rusty' -Exact
+    Save-Preview $window 'Rusty-light'
+    Send-WindowMessage $window 0x0111 1033
+    $expressTab = [RustyTestWindow]::GetDlgItem($window, 300)
+    Wait-PageBrightness $expressTab $true 6 16
+    Save-Preview $window 'Rusty-dark'
+    Send-WindowMessage $window 0x0111 1033
+
     Send-WindowMessage $window 0x0111 1010
     Wait-Title $rusty 'Rusty Theme'
 
@@ -173,6 +211,29 @@ try {
     Wait-Title $rusty 'Rusty Fixture Ready'
     Send-WindowMessage $rusty.MainWindowHandle 0x0111 1006
     Wait-Title $rusty 'Rusty' -Exact
+    Stop-Rusty $rusty
+    $rusty = Start-Process $exe -PassThru
+    Wait-Title $rusty 'Rusty Fixture Ready'
+    $window = $rusty.MainWindowHandle
+    for ($i = 0; $i -lt 22; $i++) { Send-WindowMessage $window 0x0111 1006 }
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $lastTab = [RustyTestWindow]::GetDlgItem($window, 322)
+        if ($lastTab -ne [IntPtr]::Zero -and [RustyTestWindow]::IsWindowVisible($lastTab)) { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    $plus = [RustyTestWindow]::GetDlgItem($window, 1006)
+    $firstTab = [RustyTestWindow]::GetDlgItem($window, 300)
+    if (-not [RustyTestWindow]::GetWindowRect($plus, [ref]$plusRect) -or
+        -not [RustyTestWindow]::GetWindowRect($lastTab, [ref]$lastRect) -or
+        [RustyTestWindow]::IsWindowVisible($firstTab) -or
+        -not [RustyTestWindow]::IsWindowVisible($lastTab) -or
+        -not [RustyTestWindow]::IsWindowVisible($plus) -or $plusRect.Left -lt $lastRect.Right) {
+        throw 'The last tab or Plus disappeared when the strip overflowed'
+    }
+    Send-WindowMessage $window 0x0111 1038
+    Start-Sleep -Milliseconds 300
+    if ([RustyTestWindow]::IsWindowVisible($lastTab)) { throw 'The tab strip did not scroll left' }
     Stop-Rusty $rusty
     Write-Host 'Rusty smoke: address and compact layout, tab hover close, independent startup, dark page rendering, JavaScript, CSS, localStorage, navigation, bookmark and session verified.'
 }
