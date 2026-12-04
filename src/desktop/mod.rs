@@ -1,9 +1,10 @@
+mod chrome;
 mod ui;
 mod web;
 
 use crate::{
     browser::{allowed, Browser, EXPRESS},
-    storage::{Performance, Profile, Site},
+    storage::{Performance, Profile, Site, Startup},
 };
 use std::{
     cell::RefCell,
@@ -36,6 +37,7 @@ use windows::{
 
 const WM_EVENTS: u32 = WM_APP + 1;
 const WM_ACTION: u32 = WM_APP + 2;
+const WM_CLOSE_TAB: u32 = WM_APP + 3;
 const SAVE_TIMER: usize = 1;
 
 thread_local! {
@@ -76,17 +78,24 @@ enum Action {
     ModeBalanced,
     ModeSpeed,
     GoogleWeb,
-    RestoreSession,
+    StartupSession,
     BottomAddress,
     DarkSites,
     AdBlock,
     SetHomeExpress,
     SetHomeCurrent,
+    Compact,
+    DarkUi,
+    StartupExpress,
+    StartupHome,
+    StartupCurrent,
+    StartupAddress,
+    HideAddress,
 }
 
 impl Action {
     fn from_id(id: u16) -> Option<Self> {
-        (Self::Back as u16..=Self::SetHomeCurrent as u16)
+        (Self::Back as u16..=Self::HideAddress as u16)
             .contains(&id)
             .then(|| {
                 // The repr(u16) variants are contiguous in this range.
@@ -123,6 +132,7 @@ enum Event {
     Metadata(i32, u64),
     NewTab(i32, u64, String),
     ProcessFailed(i32, u64, bool),
+    ThemeFailed(i32, u64, bool, String),
     Action(Action),
 }
 
@@ -151,6 +161,8 @@ struct App {
     _profile_lock: File,
     browser: Browser,
     panel: Option<Page>,
+    address_open: bool,
+    editing_startup: bool,
     visible: Option<i32>,
     status: String,
     dirty: bool,
@@ -181,6 +193,8 @@ impl App {
             _profile_lock: lock,
             browser,
             panel: None,
+            address_open: false,
+            editing_startup: false,
             visible: None,
             status: String::new(),
             dirty: false,
@@ -198,6 +212,7 @@ impl App {
     }
 
     fn start(&mut self, address: Option<String>) {
+        chrome::set_dark(self.ui.window, self.profile.dark_ui);
         self.ui.set_search_engine(self.profile.search);
         self.ui.setup_shortcuts(&self.profile.shortcuts);
         if let Some(address) = address {
@@ -244,7 +259,7 @@ impl App {
         let _ = unsafe { KillTimer(Some(self.ui.window), SAVE_TIMER) };
         if self.dirty {
             self.dirty = false;
-            self.profile.session = if self.profile.restore_session {
+            self.profile.session = if self.profile.startup() == &Startup::Session {
                 self.browser.session()
             } else {
                 String::new()
@@ -262,7 +277,8 @@ impl App {
     fn layout(&self) {
         let bounds = self.ui.layout(
             self.page(),
-            self.profile.bottom_address,
+            &self.profile,
+            self.address_open,
             !self.status.is_empty(),
         );
         if let Some(view) = self.visible.and_then(|id| self.views.get(&id)) {
@@ -273,7 +289,7 @@ impl App {
     fn refresh(&mut self, address: bool) {
         let tab = self.browser.active_tab();
         let id = tab.id;
-        if address {
+        if address && !self.editing_startup {
             ui::set_text(
                 self.ui.address,
                 if tab.url == EXPRESS { "" } else { &tab.url },
@@ -531,6 +547,13 @@ impl App {
             {
                 self.command("open_background", 0, &url);
             }
+            Event::ThemeFailed(id, generation, enabled, error)
+                if self.visible == Some(id)
+                    && self.valid_view(id, generation)
+                    && enabled == self.profile.dark_sites =>
+            {
+                self.status(&format!("Не удалось переключить оформление сайта: {error}"));
+            }
             Event::ProcessFailed(id, generation, all) if self.valid_view(id, generation) => {
                 if all {
                     if let Some((id, _)) = self.pending.take() {
@@ -589,7 +612,11 @@ impl App {
         if url_changed || title_changed || visit_changed {
             self.changed();
         }
-        if active && url_changed && unsafe { GetFocus() } != self.ui.address {
+        if active
+            && url_changed
+            && !self.editing_startup
+            && unsafe { GetFocus() } != self.ui.address
+        {
             ui::set_text(self.ui.address, &url);
         }
         if title_changed {
@@ -624,6 +651,7 @@ impl App {
             }
             self.changed();
             self.ui.update_tabs(&self.browser.tabs, active);
+            self.layout();
             self.ensure_view();
             return;
         }
@@ -641,6 +669,10 @@ impl App {
             if target != EXPRESS {
                 self.navigate_view(active, target);
             }
+        }
+        self.address_open = false;
+        if self.editing_startup {
+            self.clear_startup_field();
         }
         self.panel = None;
         self.status("");
@@ -769,14 +801,33 @@ impl App {
             Action::ModeBalanced => self.profile.performance = Performance::Balanced,
             Action::ModeSpeed => self.profile.performance = Performance::Speed,
             Action::GoogleWeb => self.profile.web_search = !self.profile.web_search,
-            Action::RestoreSession => self.profile.restore_session = !self.profile.restore_session,
+            Action::StartupSession => self.profile.startup = Some(Startup::Session),
+            Action::StartupExpress => self.profile.startup = Some(Startup::Express),
+            Action::StartupHome => self.profile.startup = Some(Startup::Home),
+            Action::StartupCurrent if allowed(&self.browser.active_tab().url) => {
+                self.profile.startup = Some(Startup::Url(self.browser.active_tab().url.clone()));
+            }
+            Action::Compact => {
+                self.profile.compact = !self.profile.compact;
+                if !self.editing_startup {
+                    self.address_open = false;
+                }
+            }
             Action::BottomAddress => self.profile.bottom_address = !self.profile.bottom_address,
+            Action::DarkUi => {
+                self.profile.dark_ui = !self.profile.dark_ui;
+                chrome::set_dark(self.ui.window, self.profile.dark_ui);
+            }
             Action::DarkSites => {
                 self.profile.dark_sites = !self.profile.dark_sites;
-                if let Some(view) = self.views.values().next() {
-                    if let Err(error) = view.set_dark(self.profile.dark_sites) {
-                        self.status(&error.to_string());
+                let mut error = None;
+                for view in self.views.values() {
+                    if let Err(failure) = view.set_dark(self.profile.dark_sites) {
+                        error = Some(failure);
                     }
+                }
+                if let Some(error) = error {
+                    self.status(&error.to_string());
                 }
             }
             Action::AdBlock => {
@@ -808,6 +859,50 @@ impl App {
         self.ensure_view();
     }
 
+    fn clear_startup_field(&mut self) {
+        self.editing_startup = false;
+        let url = &self.browser.active_tab().url;
+        ui::set_text(self.ui.address, if url == EXPRESS { "" } else { url });
+        self.status("");
+    }
+
+    fn hide_address(&mut self) {
+        self.address_open = false;
+        if self.editing_startup {
+            self.clear_startup_field();
+        }
+        if let Some(view) = self.visible.and_then(|id| self.views.get(&id)) {
+            let _ = view.focus();
+        } else if self.page() == Page::Express {
+            self.ui.focus_search();
+        } else {
+            let _ = unsafe { SetFocus(Some(self.ui.window)) };
+        }
+        self.layout();
+    }
+
+    fn submit_startup_url(&mut self, text: &str) {
+        let text = text.trim();
+        let candidate = if text.contains("://") {
+            text.to_owned()
+        } else {
+            format!("https://{text}")
+        };
+        if text.is_empty()
+            || text.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            || !allowed(&candidate)
+        {
+            self.status("Введите адрес сайта, например https://ya.ru/");
+            self.ui.focus_address();
+            return;
+        }
+        let url = url::Url::parse(&candidate).expect("validated URL");
+        self.profile.startup = Some(Startup::Url(url.to_string()));
+        self.changed();
+        self.hide_address();
+        self.status("Стартовая страница сохранена.");
+    }
+
     fn action(&mut self, action: Action) {
         match action {
             Action::Menu => {
@@ -826,6 +921,10 @@ impl App {
                     self.ui.search
                 };
                 let text = ui::text(field);
+                if action == Action::SubmitAddress && self.editing_startup {
+                    self.submit_startup_url(&text);
+                    return;
+                }
                 if text.trim().is_empty() {
                     return;
                 }
@@ -837,8 +936,28 @@ impl App {
                     let _ = unsafe { SetFocus(Some(self.ui.window)) };
                 }
             }
-            Action::FocusAddress => self.ui.focus_address(),
-            Action::New => self.command("new", 0, ""),
+            Action::FocusAddress => {
+                if self.editing_startup {
+                    self.clear_startup_field();
+                }
+                self.address_open = true;
+                self.layout();
+                self.ui.focus_address();
+            }
+            Action::StartupAddress => {
+                self.editing_startup = true;
+                self.address_open = true;
+                self.status("Введите адрес стартовой страницы и нажмите Enter. Esc — отмена.");
+                if let Startup::Url(url) = self.profile.startup() {
+                    ui::set_text(self.ui.address, url);
+                } else {
+                    ui::set_text(self.ui.address, "");
+                }
+                self.layout();
+                self.ui.focus_address();
+            }
+            Action::HideAddress => self.hide_address(),
+            Action::New => self.command("new_express", 0, ""),
             Action::Close => self.command("close", self.browser.active, ""),
             Action::Reopen => self.command("reopen", 0, ""),
             Action::Home => self.command("home_reuse", 0, ""),
@@ -939,6 +1058,9 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(result) = chrome::paint_message(hwnd, msg, wparam, lparam) {
+        return result;
+    }
     if msg == WM_DESTROY {
         unsafe { PostQuitMessage(0) };
         return LRESULT(0);
@@ -957,10 +1079,19 @@ unsafe extern "system" fn window_proc(
                     app.action(action);
                 }
             }
+            WM_CLOSE_TAB => {
+                if let Some(tab) = app.browser.tabs.get(wparam.0) {
+                    app.command("close", tab.id, "");
+                }
+            }
             WM_COMMAND => {
                 let id = wparam.0 as u16;
                 let code = (wparam.0 >> 16) as u16;
-                if id == ui::LIST && code == LBN_DBLCLK as u16 {
+                if id == ui::ADDRESS_FRAME && code == BN_CLICKED as u16 {
+                    app.ui.focus_address();
+                } else if id == ui::SEARCH_FRAME && code == BN_CLICKED as u16 {
+                    app.ui.focus_search();
+                } else if id == ui::LIST && code == LBN_DBLCLK as u16 {
                     app.action(Action::ListOpen);
                 } else if (ui::SHORTCUT_FIRST..ui::SHORTCUT_FIRST + 12).contains(&id)
                     && code == BN_CLICKED as u16
@@ -1046,6 +1177,12 @@ fn native_key(msg: &MSG, root: HWND) -> bool {
         web::pressed(VK_SHIFT.0),
         web::pressed(VK_MENU.0),
     );
+    if action.is_none()
+        && msg.wParam.0 == 0x1b
+        && unsafe { GetDlgCtrlID(msg.hwnd) } == i32::from(ui::ADDRESS)
+    {
+        action = Some(Action::HideAddress);
+    }
     if action.is_none() && msg.wParam.0 == 13 {
         let id = unsafe { GetDlgCtrlID(msg.hwnd) } as u16;
         action = match id {
@@ -1141,8 +1278,12 @@ pub fn run() -> std::result::Result<(), Box<dyn Error>> {
             }
             let native_control = msg.hwnd == window
                 || (GetDlgCtrlID(msg.hwnd) > 0 && GetParent(msg.hwnd).ok() == Some(window));
-            if !(native_control
-                && (native_key(&msg, window) || IsDialogMessageW(window, &msg).as_bool()))
+            let tab_message = GetDlgCtrlID(msg.hwnd) == i32::from(ui::TABS)
+                && GetParent(msg.hwnd).ok() == Some(window)
+                && chrome::tab_input(msg.hwnd, window, &msg);
+            if !tab_message
+                && !(native_control
+                    && (native_key(&msg, window) || IsDialogMessageW(window, &msg).as_bool()))
             {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);

@@ -60,6 +60,14 @@ impl Performance {
     }
 }
 
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+pub enum Startup {
+    Session,
+    Express,
+    Home,
+    Url(String),
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 pub struct Profile {
@@ -70,6 +78,9 @@ pub struct Profile {
     pub home: String,
     pub search: usize,
     pub restore_session: bool,
+    pub startup: Option<Startup>,
+    pub compact: bool,
+    pub dark_ui: bool,
     pub block_ads: bool,
     pub web_search: bool,
     pub bottom_address: bool,
@@ -95,6 +106,9 @@ impl Default for Profile {
             home: EXPRESS.into(),
             search: 0,
             restore_session: true,
+            startup: None,
+            compact: false,
+            dark_ui: false,
             block_ads: true,
             web_search: false,
             bottom_address: false,
@@ -105,6 +119,14 @@ impl Default for Profile {
 }
 
 impl Profile {
+    pub fn startup(&self) -> &Startup {
+        self.startup.as_ref().unwrap_or(if self.restore_session {
+            &Startup::Session
+        } else {
+            &Startup::Home
+        })
+    }
+
     pub fn restore_browser(&self) -> Browser {
         let mut browser = Browser::default();
         browser.command("home_setting", 0, &self.home);
@@ -113,8 +135,17 @@ impl Profile {
             self.search as i32,
             if self.web_search { "web" } else { "" },
         );
-        if !self.restore_session || !browser.restore(&self.session) {
-            browser.command("reset", 0, "");
+        match self.startup() {
+            Startup::Session if browser.restore(&self.session) => {}
+            Startup::Express => {
+                browser.command("reset_express", 0, "");
+            }
+            Startup::Url(url) if allowed(url) => {
+                browser.command("navigate", 0, url);
+            }
+            _ => {
+                browser.command("reset", 0, "");
+            }
         }
         browser
     }
@@ -138,6 +169,9 @@ impl Profile {
         profile.search = profile.search.min(SEARCH_ENGINES.len() - 1);
         if profile.home != EXPRESS && !allowed(&profile.home) {
             profile.home = EXPRESS.into();
+        }
+        if matches!(&profile.startup, Some(Startup::Url(url)) if !allowed(url)) {
+            profile.startup = Some(Startup::Express);
         }
         for (sites, limit) in [
             (&mut profile.bookmarks, 100),
@@ -211,5 +245,27 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn startup_home_and_new_tab_are_independent() {
+        let profile = Profile {
+            startup: Some(Startup::Url("https://ya.ru/".into())),
+            home: "https://ru.wikipedia.org/".into(),
+            ..Profile::default()
+        };
+        let mut browser = profile.restore_browser();
+        assert_eq!(browser.active_tab().url, "https://ya.ru/");
+        browser.command("new_express", 0, "");
+        assert_eq!(browser.active_tab().url, EXPRESS);
+        browser.command("home", 0, "");
+        assert_eq!(browser.active_tab().url, profile.home);
+    }
+
+    #[test]
+    fn older_profile_keeps_startup_behavior() {
+        let profile: Profile =
+            serde_json::from_str(r#"{"restore_session":false,"home":"https://ya.ru/"}"#).unwrap();
+        assert_eq!(profile.restore_browser().active_tab().url, "https://ya.ru/");
     }
 }

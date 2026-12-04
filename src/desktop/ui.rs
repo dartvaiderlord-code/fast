@@ -1,11 +1,15 @@
-use super::{wide, Action};
+use super::{chrome, wide, Action};
 use crate::browser::Tab;
-use crate::storage::{Performance, Profile, Site, SEARCH_ENGINES};
+use crate::storage::{Performance, Profile, Site, Startup, SEARCH_ENGINES};
+use std::cell::Cell;
 use windows::{
     core::{w, Result, PCWSTR, PWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
-        Graphics::Gdi::{GetStockObject, DEFAULT_GUI_FONT},
+        Graphics::Gdi::{
+            CreateFontW, DeleteObject, GetStockObject, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+            DEFAULT_CHARSET, DEFAULT_GUI_FONT, HFONT, OUT_DEFAULT_PRECIS,
+        },
         UI::{
             Controls::*,
             HiDpi::GetDpiForWindow,
@@ -19,6 +23,8 @@ pub const TABS: u16 = 100;
 pub const ADDRESS: u16 = 101;
 pub const SEARCH: u16 = 102;
 pub const LIST: u16 = 103;
+pub const ADDRESS_FRAME: u16 = 104;
+pub const SEARCH_FRAME: u16 = 105;
 pub const SHORTCUT_FIRST: u16 = 200;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,7 +61,11 @@ pub struct Ui {
     go: HWND,
     menu: HWND,
     new_tab: HWND,
-    close_tab: HWND,
+    address_toggle: HWND,
+    address_frame: HWND,
+    search_frame: HWND,
+    input_font: Cell<HFONT>,
+    font_dpi: Cell<u32>,
     brand: HWND,
     search_go: HWND,
     shortcuts: [HWND; 12],
@@ -69,8 +79,15 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(window: HWND) -> Result<Self> {
-        let button =
-            |title, action| child(window, w!("BUTTON"), title, action as u16, WS_TABSTOP.0);
+        let button = |title, action| {
+            child(
+                window,
+                w!("BUTTON"),
+                title,
+                action as u16,
+                WS_TABSTOP.0 | BS_OWNERDRAW as u32,
+            )
+        };
         let back = button("←", Action::Back)?;
         let forward = button("→", Action::Forward)?;
         let reload = button("↻", Action::Reload)?;
@@ -78,7 +95,9 @@ impl Ui {
         let go = button("Перейти", Action::SubmitAddress)?;
         let menu = button("Меню", Action::Menu)?;
         let new_tab = button("+", Action::New)?;
-        let close_tab = button("×", Action::Close)?;
+        let address_toggle = button("Адрес", Action::FocusAddress)?;
+        let address_frame = child(window, w!("BUTTON"), "", ADDRESS_FRAME, BS_OWNERDRAW as u32)?;
+        let search_frame = child(window, w!("BUTTON"), "", SEARCH_FRAME, BS_OWNERDRAW as u32)?;
         let search_go = button("Поиск", Action::SubmitSearch)?;
         let list_open = button("Открыть", Action::ListOpen)?;
         let list_remove = button("Удалить", Action::ListRemove)?;
@@ -92,21 +111,22 @@ impl Ui {
                 | WS_CLIPSIBLINGS.0
                 | TCS_SINGLELINE
                 | TCS_FOCUSONBUTTONDOWN
-                | TCS_FIXEDWIDTH,
+                | TCS_FIXEDWIDTH
+                | TCS_OWNERDRAWFIXED,
         )?;
         let address = child(
             window,
             w!("EDIT"),
             "",
             ADDRESS,
-            WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32,
+            WS_TABSTOP.0 | ES_AUTOHSCROLL as u32,
         )?;
         let search = child(
             window,
             w!("EDIT"),
             "",
             SEARCH,
-            WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32,
+            WS_TABSTOP.0 | ES_AUTOHSCROLL as u32,
         )?;
         let list = child(
             window,
@@ -129,7 +149,7 @@ impl Ui {
                 w!("BUTTON"),
                 "",
                 SHORTCUT_FIRST + n as u16,
-                WS_TABSTOP.0,
+                WS_TABSTOP.0 | BS_OWNERDRAW as u32,
             )?;
         }
         send(address, EM_SETLIMITTEXT, WPARAM(8192), LPARAM(0));
@@ -148,7 +168,11 @@ impl Ui {
             go,
             menu,
             new_tab,
-            close_tab,
+            address_toggle,
+            address_frame,
+            search_frame,
+            input_font: Cell::new(HFONT::default()),
+            font_dpi: Cell::new(0),
             brand,
             search_go,
             shortcuts,
@@ -183,6 +207,7 @@ impl Ui {
                 .zip(tabs)
                 .any(|((id, _), tab)| *id != tab.id)
         {
+            chrome::reset_hover(self.tabs);
             send(self.tabs, TCM_DELETEALLITEMS, WPARAM(0), LPARAM(0));
             self.rendered_tabs.clear();
             for (index, tab) in tabs.iter().enumerate() {
@@ -227,7 +252,7 @@ impl Ui {
     pub fn setup_shortcuts(&mut self, sites: &[Site]) {
         self.shortcut_count = sites.len();
         for (handle, site) in self.shortcuts.iter().zip(sites) {
-            set_text(*handle, &abbreviate(&site.title, 20).replace('&', "&&"));
+            set_text(*handle, &abbreviate(&site.title, 20));
         }
     }
 
@@ -292,17 +317,96 @@ impl Ui {
         }
     }
 
-    pub fn layout(&self, page: Page, bottom: bool, show_status: bool) -> RECT {
+    fn update_input_font(&self, dpi: u32) {
+        if self.font_dpi.get() == dpi {
+            return;
+        }
+        let font = unsafe {
+            CreateFontW(
+                -(16 * dpi as i32 / 96),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI"),
+            )
+        };
+        if font.0.is_null() {
+            return;
+        }
+        for edit in [self.address, self.search] {
+            send(edit, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        }
+        self.font_dpi.set(dpi);
+        let old = self.input_font.replace(font);
+        if !old.0.is_null() {
+            let _ = unsafe { DeleteObject(old.into()) };
+        }
+    }
+
+    fn input(
+        &self,
+        frame: HWND,
+        edit: HWND,
+        rect: RECT,
+        visible: bool,
+        line_height: i32,
+        inset: i32,
+    ) {
+        let height = rect.bottom - rect.top;
+        let width = rect.right - rect.left;
+        place(frame, rect.left, rect.top, width, height, visible);
+        place(
+            edit,
+            rect.left + inset,
+            rect.top + (height - line_height) / 2,
+            width - 2 * inset,
+            line_height,
+            visible,
+        );
+        if visible {
+            let _ = unsafe {
+                SetWindowPos(
+                    edit,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
+        }
+    }
+
+    pub fn layout(
+        &self,
+        page: Page,
+        profile: &Profile,
+        reveal_address: bool,
+        show_status: bool,
+    ) -> RECT {
         let mut client = RECT::default();
         unsafe {
             let _ = GetClientRect(self.window, &mut client);
         }
         let dpi = unsafe { GetDpiForWindow(self.window) }.max(96);
+        self.update_input_font(dpi);
         let d = |value: i32| value * dpi as i32 / 96;
         let width = client.right;
         let height = client.bottom;
-        let top = d(37);
-        let toolbar = d(40);
+        let top = d(34);
+        let address_visible = !profile.compact || reveal_address;
+        let bottom = profile.bottom_address && !profile.compact;
+        let toolbar = if address_visible { d(32) } else { 0 };
         let status_h = if show_status { d(26) } else { 0 };
         let toolbar_y = if bottom {
             height - toolbar - status_h
@@ -318,23 +422,75 @@ impl Ui {
             bottom: page_end.max(page_y),
         };
 
-        place(self.tabs, d(6), d(5), width - d(78), d(32), true);
+        let tab_end = if profile.compact {
+            width - d(238)
+        } else {
+            width - d(6)
+        };
+        let tab_width = (tab_end - d(38)).min(d(148 * self.rendered_tabs.len() as i32 + 6));
+        place(self.new_tab, d(6), d(4), d(26), d(25), true);
+        place(self.tabs, d(38), d(3), tab_width, d(31), true);
         send(
             self.tabs,
             TCM_SETITEMSIZE,
             WPARAM(0),
-            LPARAM((d(27) << 16 | d(144)) as isize),
+            LPARAM((d(25) << 16 | d(144)) as isize),
         );
-        place(self.new_tab, width - d(67), d(5), d(29), d(27), true);
-        place(self.close_tab, width - d(34), d(5), d(28), d(27), true);
-        let y = toolbar_y + d(5);
-        for (handle, x) in [(self.back, 6), (self.forward, 40), (self.reload, 74)] {
-            place(handle, d(x), y, d(30), d(29), true);
+
+        let controls_y = if profile.compact {
+            d(4)
+        } else {
+            toolbar_y + d(3)
+        };
+        let controls_x = if profile.compact {
+            width - d(232)
+        } else {
+            d(6)
+        };
+        for (handle, x) in [(self.back, 0), (self.forward, 29), (self.reload, 58)] {
+            place(handle, controls_x + d(x), controls_y, d(26), d(25), true);
         }
-        place(self.home, d(109), y, d(64), d(29), true);
-        place(self.address, d(178), y, width - d(324), d(29), true);
-        place(self.go, width - d(141), y, d(72), d(29), true);
-        place(self.menu, width - d(65), y, d(59), d(29), true);
+        place(
+            self.home,
+            controls_x + d(87),
+            controls_y,
+            d(54),
+            d(25),
+            true,
+        );
+        place(
+            self.address_toggle,
+            width - d(87),
+            controls_y,
+            d(39),
+            d(25),
+            profile.compact,
+        );
+        place(
+            self.menu,
+            width - d(if profile.compact { 44 } else { 58 }),
+            controls_y,
+            d(if profile.compact { 38 } else { 52 }),
+            d(25),
+            true,
+        );
+        let address_y = toolbar_y + d(3);
+        let address_x = d(if profile.compact { 6 } else { 153 });
+        let go_x = width - d(if profile.compact { 72 } else { 125 });
+        self.input(
+            self.address_frame,
+            self.address,
+            RECT {
+                left: address_x,
+                top: address_y,
+                right: go_x - d(4),
+                bottom: address_y + d(25),
+            },
+            address_visible,
+            d(21),
+            d(6),
+        );
+        place(self.go, go_x, address_y, d(62), d(25), address_visible);
         place(
             self.status,
             d(8),
@@ -351,20 +507,26 @@ impl Ui {
         let page_h = page_end - page_y;
         let exp_y = page_y + d(if page_h >= d(420) { 70 } else { 18 });
         place(self.brand, left, exp_y, inner_width, d(26), express);
-        place(
+        let search_y = exp_y + d(34);
+        self.input(
+            self.search_frame,
             self.search,
-            left,
-            exp_y + d(34),
-            inner_width - d(90),
-            d(34),
+            RECT {
+                left,
+                top: search_y,
+                right: left + inner_width - d(90),
+                bottom: search_y + d(28),
+            },
             express,
+            d(21),
+            d(7),
         );
         place(
             self.search_go,
             left + inner_width - d(84),
-            exp_y + d(34),
+            search_y,
             d(84),
-            d(34),
+            d(28),
             express,
         );
         let column = inner_width / 3;
@@ -426,6 +588,9 @@ impl Ui {
         let settings = Menu::new().ok()?;
         let search = Menu::new().ok()?;
         let performance = Menu::new().ok()?;
+        let startup = Menu::new().ok()?;
+        let home = Menu::new().ok()?;
+        let appearance = Menu::new().ok()?;
         for (index, action) in [
             Action::Google,
             Action::Yandex,
@@ -452,42 +617,72 @@ impl Ui {
             profile.web_search,
             profile.search == 0,
         );
-        settings.item(
-            Action::RestoreSession,
-            "Восстанавливать вкладки при запуске",
-            profile.restore_session,
+        for (action, mode, name) in [
+            (
+                Action::StartupSession,
+                Startup::Session,
+                "Восстановить вкладки",
+            ),
+            (Action::StartupExpress, Startup::Express, "Экспресс-панель"),
+            (Action::StartupHome, Startup::Home, "Домашняя страница"),
+        ] {
+            startup.item(action, name, profile.startup() == &mode, true);
+        }
+        startup.item(Action::StartupAddress, "Указать адрес…", false, true);
+        if let Startup::Url(url) = profile.startup() {
+            startup.item(
+                Action::StartupCurrent,
+                &format!("Сейчас: {}", abbreviate(url, 42)),
+                true,
+                false,
+            );
+        }
+        startup.item(
+            Action::StartupCurrent,
+            "Использовать текущий сайт",
+            false,
+            has_site,
+        );
+        settings.submenu("При запуске", startup);
+        home.item(
+            Action::SetHomeExpress,
+            "Экспресс-панель",
+            profile.home == crate::browser::EXPRESS,
             true,
         );
-        settings.item(
+        home.item(
+            Action::SetHomeCurrent,
+            "Использовать текущий сайт",
+            false,
+            has_site,
+        );
+        settings.submenu("Домашняя страница", home);
+        appearance.item(Action::Compact, "Компактный вид", profile.compact, true);
+        appearance.item(
             Action::BottomAddress,
             "Адресная строка снизу",
             profile.bottom_address,
-            true,
+            !profile.compact,
         );
-        settings.item(
+        appearance.item(Action::DarkUi, "Тёмный интерфейс", profile.dark_ui, true);
+        appearance.item(
             Action::DarkSites,
-            "Предпочитать тёмную тему сайтов",
+            "Тёмная тема сайтов",
             profile.dark_sites,
             true,
         );
+        settings.submenu("Внешний вид", appearance);
         settings.item(
             Action::AdBlock,
             "Блокировать рекламные домены",
             profile.block_ads,
             true,
         );
-        settings.separator();
-        settings.item(
-            Action::SetHomeExpress,
-            "Домашняя: экспресс-панель",
-            profile.home == crate::browser::EXPRESS,
-            true,
-        );
-        settings.item(
-            Action::SetHomeCurrent,
-            "Сделать текущий сайт домашней страницей",
+        menu.item(
+            Action::FocusAddress,
+            "Открыть адресную строку\tCtrl+L",
             false,
-            has_site,
+            true,
         );
         menu.item(Action::Express, "Экспресс-панель\tAlt+Home", false, true);
         menu.item(Action::New, "Новая вкладка\tCtrl+T", false, true);
@@ -517,19 +712,16 @@ impl Ui {
         menu.separator();
         menu.submenu("Настройки", settings);
         let mut anchor = RECT::default();
+        let bottom = profile.bottom_address && !profile.compact;
         unsafe {
             let _ = GetWindowRect(self.menu, &mut anchor);
             let _ = SetForegroundWindow(self.window);
-            let align = if profile.bottom_address {
+            let align = if bottom {
                 TPM_BOTTOMALIGN
             } else {
                 TPM_TOPALIGN
             };
-            let y = if profile.bottom_address {
-                anchor.top
-            } else {
-                anchor.bottom
-            };
+            let y = if bottom { anchor.top } else { anchor.bottom };
             let result = TrackPopupMenu(
                 menu.0,
                 TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY | align,
@@ -540,6 +732,15 @@ impl Ui {
                 None,
             );
             Action::from_id(result.0 as u16)
+        }
+    }
+}
+
+impl Drop for Ui {
+    fn drop(&mut self) {
+        let font = self.input_font.get();
+        if !font.0.is_null() {
+            let _ = unsafe { DeleteObject(font.into()) };
         }
     }
 }

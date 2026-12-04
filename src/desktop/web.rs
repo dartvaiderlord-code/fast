@@ -1,6 +1,6 @@
 use super::{key_action, wide, Event, Events};
 use crate::{adblock, browser::allowed};
-use std::{os::windows::ffi::OsStrExt, path::Path};
+use std::{cell::Cell, os::windows::ffi::OsStrExt, path::Path, rc::Rc};
 use url::Url;
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
@@ -57,6 +57,45 @@ fn read_wide(read: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<String> {
     result.map(|_| value)
 }
 
+#[derive(Clone)]
+struct SiteTheme {
+    enabled: Rc<Cell<bool>>,
+    events: Events,
+    id: i32,
+    generation: u64,
+}
+
+impl SiteTheme {
+    fn apply(&self, web: &ICoreWebView2) -> Result<()> {
+        let enabled = self.enabled.get();
+        let parameters = if enabled {
+            w!(r#"{"enabled":true}"#)
+        } else {
+            w!(r#"{"enabled":false}"#)
+        };
+        let theme = self.clone();
+        let callback =
+            CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, _| {
+                if let Err(error) = result {
+                    theme.events.post(Event::ThemeFailed(
+                        theme.id,
+                        theme.generation,
+                        enabled,
+                        error.to_string(),
+                    ));
+                }
+                Ok(())
+            }));
+        unsafe {
+            web.CallDevToolsProtocolMethod(
+                w!("Emulation.setAutoDarkModeOverride"),
+                parameters,
+                &callback,
+            )
+        }
+    }
+}
+
 pub struct View {
     controller: ICoreWebView2Controller,
     pub web: ICoreWebView2,
@@ -65,6 +104,7 @@ pub struct View {
     pub return_to_express: bool,
     pub loading: bool,
     filtering: bool,
+    theme: SiteTheme,
 }
 
 impl View {
@@ -95,6 +135,12 @@ impl View {
             return_to_express: false,
             loading: false,
             filtering: false,
+            theme: SiteTheme {
+                enabled: Rc::new(Cell::new(false)),
+                events: events.clone(),
+                id,
+                generation,
+            },
         };
         view.bind(env, events, id)?;
         Ok(view)
@@ -110,6 +156,17 @@ impl View {
             if let Ok(controller) = self.controller.cast::<ICoreWebView2Controller4>() {
                 controller.SetAllowExternalDrop(false)?;
             }
+
+            let theme = self.theme.clone();
+            self.web.add_ContentLoading(
+                &ContentLoadingEventHandler::create(Box::new(move |web, _| {
+                    if let Some(web) = web.filter(|_| theme.enabled.get()) {
+                        theme.apply(&web)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
 
             let queue = events.clone();
             self.web.add_NavigationStarting(
@@ -312,6 +369,7 @@ impl View {
     }
 
     pub fn set_dark(&self, enabled: bool) -> Result<()> {
+        let previous = self.theme.enabled.replace(enabled);
         if let Ok(web) = self.web.cast::<ICoreWebView2_13>() {
             let scheme = if enabled {
                 COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
@@ -321,6 +379,24 @@ impl View {
             unsafe {
                 web.Profile()?.SetPreferredColorScheme(scheme)?;
             }
+        }
+        if let Ok(controller) = self.controller.cast::<ICoreWebView2Controller2>() {
+            let [r, g, b] = if enabled {
+                [25, 31, 40]
+            } else {
+                [255, 255, 255]
+            };
+            unsafe {
+                controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: r,
+                    G: g,
+                    B: b,
+                })?;
+            }
+        }
+        if enabled || previous {
+            self.theme.apply(&self.web)?;
         }
         Ok(())
     }

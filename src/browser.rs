@@ -264,7 +264,7 @@ impl Browser {
                 self.engine = id;
                 self.web_only = value == "web";
             }
-            "new" | "open_link" | "open_background" | "reopen" => {
+            "new" | "new_express" | "open_link" | "open_background" | "reopen" => {
                 if self.tabs.len() >= MAX_TABS {
                     return self.reply(None, Some(format!("Не более {} вкладок", MAX_TABS)), false);
                 }
@@ -273,6 +273,7 @@ impl Browser {
                 };
                 let (url, title) = match cmd {
                     "new" => (self.home.clone(), Self::title_for(&self.home)),
+                    "new_express" => (EXPRESS.into(), Self::title_for(EXPRESS)),
                     "reopen" => match self.closed.take() {
                         Some(tab) => (tab.url, tab.title),
                         None => {
