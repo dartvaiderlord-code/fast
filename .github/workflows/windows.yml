@@ -1,0 +1,90 @@
+name: Rusty Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rusty-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: x86_64-pc-windows-msvc
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Check formatting and test
+        run: |
+          cargo fmt --all --check
+          cargo test --locked --target x86_64-pc-windows-msvc
+      - name: Build Rusty for Windows x64
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Exercise the native app and WebView2
+        run: ./tests/smoke.ps1 -Executable target/x86_64-pc-windows-msvc/release/Rusty.exe
+      - name: Package Windows build
+        run: |
+          $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'rusty-desktop').version
+          New-Item -ItemType Directory -Path release | Out-Null
+          $name = "Rusty-$version-windows-x64.zip"
+          Compress-Archive -Path target/x86_64-pc-windows-msvc/release/Rusty.exe, README.md -DestinationPath "release/$name"
+          $sha = (Get-FileHash "release/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  $name" | Set-Content release/SHA256SUMS.txt -Encoding ascii
+          $version | Set-Content release/version.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rusty-windows-x64
+          path: release/
+          if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rusty-windows-x64
+          path: release
+      - name: Publish Windows preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < release/version.txt)"
+          tag="v$version"
+          zip="Rusty-$version-windows-x64.zip"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists."
+            exit 0
+          fi
+          cat > release-notes.md <<NOTES
+          Rusty $version для Windows 10 и 11 (x64). Распакуйте архив и запустите Rusty.exe.
+          Для просмотра сайтов нужен Microsoft Edge WebView2 Evergreen Runtime.
+
+          Сборка без цифровой подписи. Автоматический тест браузера на Windows пройден.
+          Подробности сборки: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          NOTES
+          gh release create "$tag" "release/$zip" release/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "Rusty $version для Windows" \
+            --notes-file release-notes.md --prerelease --latest=false
