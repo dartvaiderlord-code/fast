@@ -270,7 +270,7 @@ def main():
                     failures.append(f"{name}: {exc}")
                     print("FAIL", failures[-1], flush=True)
     if not options.upstream:
-        for mode, depth in [("eco", 1), ("balanced", 5), ("speed", 20)]:
+        for mode, depth in [("eco", 1), ("balanced", 3), ("speed", 10)]:
             with browser(exe, ["--mode", mode, "servo:config"]) as s:
                 actual = s.js("return navigator.servo.getIntPreference('session_history_max_length')")
                 assert actual == depth, (mode, actual)

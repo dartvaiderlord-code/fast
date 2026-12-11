@@ -1,5 +1,92 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 3c6efb3..40459ff 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -10475,8 +10475,6 @@ dependencies = [
+ [[package]]
+ name = "stylo"
+ version = "0.25.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3b42955722cdfe8a394830450cb4087403e9e2fa00ec6148f8de599d56499fb3"
+ dependencies = [
+  "app_units",
+  "arrayvec",
+diff --git a/Cargo.toml b/Cargo.toml
+index c4ef675..e0b21db 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -10,7 +10,7 @@ members = [
+     "tests/unit/*",
+ ]
+ default-members = ["ports/servoshell"]
+-exclude = [".cargo", "support/crown"]
++exclude = [".cargo", "support/crown", "nautilus-stylo"]
+ 
+ [workspace.package]
+ version = "0.9.0"
+@@ -463,6 +463,7 @@ lto = "thin"
+ codegen-units = 1
+ 
+ [patch.crates-io]
++stylo = { path = "nautilus-stylo" }
+ # If you need to temporarily test Servo with a local fork of some upstream
+ # crate, add that here. Use the form:
+ #
+diff --git a/components/config/prefs.rs b/components/config/prefs.rs
+index 290d734..0776d0f 100644
+--- a/components/config/prefs.rs
++++ b/components/config/prefs.rs
+@@ -272,6 +272,8 @@ pub struct Preferences {
+     /// useful when modifying the shaders, to ensure they all compile after each change is
+     /// made.
+     pub gfx_precache_shaders: bool,
++    /// Edge length in pixels of WebRender's shared color and glyph atlas pages.
++    pub gfx_texture_atlas_size: u64,
+     /// Whether or not antialiasing is enabled for text rendering.
+     pub gfx_text_antialiasing_enabled: bool,
+     /// Whether or not subpixel antialiasing is enabled for text rendering.
+@@ -548,6 +550,7 @@ impl Preferences {
+             fonts_serif: String::new(),
+             fonts_shaping_backend: String::new(),
+             gfx_precache_shaders: false,
++            gfx_texture_atlas_size: 2048,
+             gfx_text_antialiasing_enabled: true,
+             gfx_subpixel_text_antialiasing_enabled: true,
+             gfx_texture_swizzling_enabled: true,
+diff --git a/components/paint/painter.rs b/components/paint/painter.rs
+index 4a4ba11..398193c 100644
+--- a/components/paint/painter.rs
++++ b/components/paint/painter.rs
+@@ -230,6 +230,13 @@ impl Painter {
+                 .expect("Unable to initialize WebRender worker pool."),
+         ));
+ 
++        // Allocate smaller pages on demand rather than reserving a 2048²
++        // texture for the first glyph or icon of each format.
++        let atlas = match pref!(gfx_texture_atlas_size) {
++            512 => 512,
++            1024 => 1024,
++            _ => 2048,
++        };
+         let painter_id = PainterId::next();
+         let (mut webrender_renderer, webrender_api_sender) = webrender::create_webrender_instance(
+             webrender_gl.clone(),
+@@ -250,6 +257,13 @@ impl Painter {
+                 enable_aa: pref!(gfx_text_antialiasing_enabled),
+                 enable_subpixel_aa: pref!(gfx_subpixel_text_antialiasing_enabled),
+                 allow_texture_swizzling: pref!(gfx_texture_swizzling_enabled),
++                texture_cache_config: webrender::TextureCacheConfig {
++                    color8_linear_texture_size: atlas.max(1024),
++                    color8_glyph_texture_size: atlas,
++                    alpha8_glyph_texture_size: atlas,
++                    alpha8_texture_size: atlas.min(1024),
++                    ..webrender::TextureCacheConfig::DEFAULT
++                },
+                 enable_dithering: true,
+                 clear_color,
+                 upload_method,
 diff --git a/components/script/dom/element/element.rs b/components/script/dom/element/element.rs
-index 7b5d850..d87de31 100644
+index 7b5d850..5e9e7f1 100644
 --- a/components/script/dom/element/element.rs
 +++ b/components/script/dom/element/element.rs
 @@ -89,8 +89,8 @@ use crate::dom::bindings::cell::AtomicSafeBorrowMut;
@@ -13,7 +100,81 @@ index 7b5d850..d87de31 100644
  };
  use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNonNull;
  use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
-@@ -3654,6 +3654,43 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
+@@ -1747,6 +1747,73 @@ impl<'dom> LayoutDom<'dom, Element> {
+         None
+     }
+ 
++    /// HTML directionality is inherited through hosts. CSS direction does
++    /// not change the result of :dir(), including in DOM selector queries.
++    pub(crate) fn is_rtl_for_layout(self) -> bool {
++        let mut current = Some(self);
++        while let Some(element) = current {
++            current = element.upcast::<Node>().composed_parent_node_ref()
++                .and_then(|node| node.downcast::<Element>());
++            if !element.is_html_element() {
++                continue;
++            }
++            let dir = element.get_attr_val_for_layout(&ns!(), &local_name!("dir")).unwrap_or("");
++            if dir.eq_ignore_ascii_case("rtl") {
++                return true;
++            }
++            if dir.eq_ignore_ascii_case("ltr") {
++                return false;
++            }
++            if element.local_name() == &local_name!("input") &&
++                element.get_attr_val_for_layout(&ns!(), &local_name!("type"))
++                    .is_some_and(|t| t.eq_ignore_ascii_case("tel"))
++            {
++                return false;
++            }
++            if dir.eq_ignore_ascii_case("auto") || element.local_name().as_ref() == "bdi" {
++                if let Some(rtl) = element.first_strong_direction() {
++                    return rtl;
++                }
++            }
++        }
++        false
++    }
++
++    fn first_strong_direction(self) -> Option<bool> {
++        use unicode_bidi::{BidiClass, bidi_class};
++        let strong = |s: &str| s.chars().find_map(|ch| match bidi_class(ch) {
++            BidiClass::L => Some(false),
++            BidiClass::R | BidiClass::AL => Some(true),
++            _ => None,
++        });
++        if self.local_name() == &local_name!("input") {
++            return self.get_attr_val_for_layout(&ns!(), &local_name!("value")).and_then(strong);
++        }
++        let root = self.upcast::<Node>();
++        let mut node = root.first_child_ref()?;
++        loop {
++            if node.is_text_node_for_layout() {
++                if let Some(rtl) = strong(&node.text_content()) {
++                    return Some(rtl);
++                }
++            } else if let Some(child) = node.downcast::<Element>() &&
++                !matches!(child.local_name().as_ref(), "bdi" | "script" | "style" | "textarea") &&
++                child.get_attr_val_for_layout(&ns!(), &local_name!("dir")).is_none() &&
++                let Some(first) = node.first_child_ref()
++            {
++                node = first;
++                continue;
++            }
++            while node.next_sibling_ref().is_none() {
++                node = node.parent_node_ref()?;
++                if node == root {
++                    return None;
++                }
++            }
++            node = node.next_sibling_ref()?;
++        }
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#language>
+     pub(crate) fn get_lang_for_layout(self) -> AtomString {
+         // > To determine the language of a node,
+@@ -3654,6 +3721,43 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
          HTMLCollection::by_class_name(cx, &window, self.upcast(), classes)
      }
  
@@ -57,6 +218,18 @@ index 7b5d850..d87de31 100644
      /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
      fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
          let win = self.owner_window();
+@@ -5329,6 +5433,11 @@ impl VirtualMethods for Element {
+                     },
+                 }
+             },
++            local_name!("dir") if self.upcast::<Node>().is_connected() => {
++                self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Style);
++                self.owner_document().ensure_pending_restyle(self)
++                    .hint.insert(RestyleHint::restyle_subtree());
++            },
+             local_name!("style") => self.update_style_attribute(cx, attr, mutation),
+             local_name!("id") => {
+                 // https://dom.spec.whatwg.org/#ref-for-concept-element-attributes-change-ext%E2%91%A2
 diff --git a/components/script/dom/html/form_controls/htmlformelement.rs b/components/script/dom/html/form_controls/htmlformelement.rs
 index c329db9..a2a38ae 100644
 --- a/components/script/dom/html/form_controls/htmlformelement.rs
@@ -116,6 +289,62 @@ index c329db9..a2a38ae 100644
              // https://html.spec.whatwg.org/multipage/#submit-mutate-action
              ("http", FormMethod::Get) | ("https", FormMethod::Get) | ("data", FormMethod::Get) => {
                  load_data
+diff --git a/components/script/dom/storage/storage.rs b/components/script/dom/storage/storage.rs
+index da8ade1..f089a07 100644
+--- a/components/script/dom/storage/storage.rs
++++ b/components/script/dom/storage/storage.rs
+@@ -55,7 +55,13 @@ impl Storage {
+     }
+ 
+     fn get_immutable_origin(&self) -> ImmutableOrigin {
+-        self.global().origin().immutable().clone()
++        let global = self.global();
++        // Provide a private, stable storage key without changing the document's
++        // security origin or sharing it with other opaque origins.
++        if self.storage_type == WebStorageType::Local && global.as_window().is_nautilus_start_page() {
++            return ImmutableOrigin::Tuple("servo".into(), url::Host::Domain("newtab".into()), 0);
++        }
++        global.origin().immutable().clone()
+     }
+ 
+     fn send_storage_msg(&self, msg: WebStorageThreadMsg) -> SendResult {
+diff --git a/components/script/dom/window/window.rs b/components/script/dom/window/window.rs
+index 8627df2..e421803 100644
+--- a/components/script/dom/window/window.rs
++++ b/components/script/dom/window/window.rs
+@@ -1693,7 +1693,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
+         // Step 2. Let map be the result of running obtain a local storage bottle map
+         // with this's relevant settings object and "localStorage".
+         // Step 3. If map is failure, then throw a "SecurityError" DOMException.
+-        if !self.origin().is_tuple() {
++        if !self.origin().is_tuple() && !self.is_nautilus_start_page() {
+             return Err(Error::Security(Some(
+                 "Cannot access localStorage from opaque origin.".to_string(),
+             )));
+@@ -3748,6 +3748,10 @@ impl Window {
+         self.current_state.get() == WindowState::Alive
+     }
+ 
++    pub(crate) fn is_nautilus_start_page(&self) -> bool {
++        self.is_top_level() && self.get_url().as_str() == "servo:newtab"
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#top-level-browsing-context>
+     pub(crate) fn is_top_level(&self) -> bool {
+         self.parent_info.is_none()
+diff --git a/components/script/layout_dom/servo_dangerous_style_element.rs b/components/script/layout_dom/servo_dangerous_style_element.rs
+index 1ec06c0..43bd3ce 100644
+--- a/components/script/layout_dom/servo_dangerous_style_element.rs
++++ b/components/script/layout_dom/servo_dangerous_style_element.rs
+@@ -798,6 +798,8 @@ impl<'dom> ::selectors::Element for ServoDangerousStyleElement<'dom> {
+ 
+             NonTSPseudoClass::CustomState(ref state) => self.has_custom_state(&state.0),
+             NonTSPseudoClass::Lang(ref lang) => self.match_element_lang(None, lang),
++            NonTSPseudoClass::DirRtl => self.element.is_rtl_for_layout(),
++            NonTSPseudoClass::DirLtr => !self.element.is_rtl_for_layout(),
+ 
+             NonTSPseudoClass::ServoNonZeroBorder => !matches!(
+                 self.element
 diff --git a/components/script_bindings/codegen/Bindings.conf b/components/script_bindings/codegen/Bindings.conf
 index 8c9c17a..b6654be 100644
 --- a/components/script_bindings/codegen/Bindings.conf
@@ -186,6 +415,21 @@ index 09a71d3..4ed22d4 100644
 +            res.set_icon("../../resources/nautilus.ico");
              res.set_manifest_file("platform/windows/servoshell.exe.manifest");
              res.compile().unwrap();
+         }
+diff --git a/ports/servoshell/desktop/app.rs b/ports/servoshell/desktop/app.rs
+index 45ae22d..1364e6e 100644
+--- a/ports/servoshell/desktop/app.rs
++++ b/ports/servoshell/desktop/app.rs
+@@ -121,6 +121,10 @@ impl App {
+             user_content_manager.add_script(Rc::new(script));
+         }
+ 
++        user_content_manager.add_stylesheet(Rc::new(servo::UserStyleSheet::new(
++            include_str!("../vector-icons.css").to_owned(),
++            Url::parse("resource:///vector-icons.css").expect("Valid internal stylesheet URL"),
++        )));
+         for user_stylesheet in &self.servoshell_preferences.user_stylesheets {
+             user_content_manager.add_stylesheet(user_stylesheet.clone());
          }
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
 index a8a5a48..bff7c06 100644
@@ -443,10 +687,31 @@ index 6ac6e69..8365c67 100644
  
    <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
 diff --git a/ports/servoshell/prefs.rs b/ports/servoshell/prefs.rs
-index e557d8a..781d7c8 100644
+index e557d8a..8cbe059 100644
 --- a/ports/servoshell/prefs.rs
 +++ b/ports/servoshell/prefs.rs
-@@ -58,6 +58,8 @@ pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
+@@ -35,9 +35,6 @@ pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
+     "dom_async_clipboard_enabled",
+     "dom_entries_api_enabled",
+     "dom_exec_command_enabled",
+-    "dom_fontface_enabled",
+-    "dom_indexeddb_enabled",
+-    "dom_intersection_observer_enabled",
+     "dom_navigator_protocol_handlers_enabled",
+     "dom_notification_enabled",
+     "dom_offscreen_canvas_enabled",
+@@ -46,10 +43,8 @@ pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
+     "dom_storage_manager_api_enabled",
+     "dom_webgl2_enabled",
+     "dom_webgpu_enabled",
+-    "layout_css_aspect_ratio_enabled",
+     "layout_css_backdrop_filter_enabled",
+     "layout_css_columns_enabled",
+-    "layout_css_container_queries_enabled",
+     "layout_css_ellipse_corners_enabled",
+     "layout_css_font_variations_enabled",
+     "layout_css_writing_mode_enabled",
+@@ -58,6 +53,8 @@ pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
  #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
  #[derive(Clone)]
  pub(crate) struct ServoShellPreferences {
@@ -455,7 +720,7 @@ index e557d8a..781d7c8 100644
      /// A URL to load when starting servoshell.
      pub url: Option<String>,
      /// An override value for the device pixel ratio.
-@@ -116,10 +118,12 @@ pub(crate) struct ServoShellPreferences {
+@@ -116,10 +113,12 @@ pub(crate) struct ServoShellPreferences {
  impl Default for ServoShellPreferences {
      fn default() -> Self {
          Self {
@@ -469,7 +734,7 @@ index e557d8a..781d7c8 100644
              initial_window_size: Size2D::new(1024, 740),
              no_native_titlebar: true,
              screen_size_override: None,
-@@ -151,7 +155,7 @@ impl Default for ServoShellPreferences {
+@@ -151,7 +150,7 @@ impl Default for ServoShellPreferences {
  ))]
  pub fn default_config_dir() -> Option<PathBuf> {
      let mut config_dir = ::dirs::config_dir().unwrap();
@@ -478,7 +743,7 @@ index e557d8a..781d7c8 100644
      config_dir.push("default");
      Some(config_dir)
  }
-@@ -169,14 +173,14 @@ pub fn default_config_dir() -> Option<PathBuf> {
+@@ -169,14 +168,14 @@ pub fn default_config_dir() -> Option<PathBuf> {
      // FIXME: use `config_dir()` ($HOME/Library/Preferences)
      // instead of `data_dir()` ($HOME/Library/Application Support) ?
      let mut config_dir = ::dirs::data_dir().unwrap();
@@ -495,7 +760,7 @@ index e557d8a..781d7c8 100644
      Some(config_dir)
  }
  
-@@ -385,6 +389,10 @@ fn map_debug_options(arg: String) -> Vec<String> {
+@@ -385,6 +384,10 @@ fn map_debug_options(arg: String) -> Vec<String> {
  #[bpaf(options, version(VERSION), usage("servoshell [OPTIONS] URL"))]
  // Newlines in comments are intentional to have the right formatting for the help message.
  struct CmdArgs {
@@ -506,7 +771,7 @@ index e557d8a..781d7c8 100644
      /// Background Hang Monitor enabled.
      #[bpaf(short('B'), long("bhm"))]
      background_hang_monitor: bool,
-@@ -588,7 +596,7 @@ struct CmdArgs {
+@@ -588,7 +591,7 @@ struct CmdArgs {
      zealous_gc: bool,
  
      /// The url we should load.
@@ -515,7 +780,7 @@ index e557d8a..781d7c8 100644
      url: String,
  }
  
-@@ -701,6 +709,12 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
+@@ -701,6 +704,14 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
  
      let mut preferences = get_preferences(&cmd_args.prefs_file, &config_dir);
  
@@ -525,10 +790,12 @@ index e557d8a..781d7c8 100644
 +    preferences.dom_intersection_observer_enabled = true;
 +    preferences.dom_fontface_enabled = true;
 +    preferences.layout_css_container_queries_enabled = true;
++    preferences.layout_css_aspect_ratio_enabled = true;
++    preferences.layout_css_webkit_text_fill_color_enabled = true;
      update_preferences_from_command_line_arguments(&mut preferences, &cmd_args);
  
      // FIXME: enable JIT compilation on 32-bit Android after the startup crash issue (#31134) is fixed.
-@@ -724,6 +738,8 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
+@@ -724,6 +735,8 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
      }
  
      let servoshell_preferences = ServoShellPreferences {

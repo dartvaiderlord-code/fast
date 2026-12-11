@@ -1,0 +1,38 @@
+/* Vector supplies only mask images for these icon-only controls. Keep the
+   clickable elements and their accessible names, and draw the missing glyphs. */
+@supports not ((mask-image:none) or (-webkit-mask-image:none)) {
+  .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-menu,
+  .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-search,
+  .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-appearance,
+  .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-ellipsis {
+    background-color: transparent !important;
+    background-repeat: no-repeat !important;
+  }
+  .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-menu {
+    background-image: linear-gradient(currentColor,currentColor),
+                      linear-gradient(currentColor,currentColor),
+                      linear-gradient(currentColor,currentColor) !important;
+    background-size: 90% 2px !important;
+    background-position: center 20%, center, center 80% !important;
+  }
+  .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-search {
+    background-image: radial-gradient(circle closest-side,transparent 68%,currentColor 72%,currentColor 93%,transparent 99%),
+                      linear-gradient(45deg,transparent 38%,currentColor 41%,currentColor 59%,transparent 62%) !important;
+    background-size: 78% 78%, 34% 34% !important;
+    background-position: top left, bottom right !important;
+  }
+  .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-appearance {
+    background-image: radial-gradient(circle closest-side,transparent 71%,currentColor 73%,currentColor 91%,transparent 94%),
+                      linear-gradient(to right, currentColor 50%,transparent 50%) !important;
+    background-position: center !important;
+    background-size: 100%, 80% 80% !important;
+    border-radius: 50% !important;
+  }
+  .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-ellipsis {
+    background-image: radial-gradient(circle closest-side,currentColor 83%,transparent 92%),
+                      radial-gradient(circle closest-side,currentColor 83%,transparent 92%),
+                      radial-gradient(circle closest-side,currentColor 83%,transparent 92%) !important;
+    background-size: 24% 24% !important;
+    background-position: left center, center, right center !important;
+  }
+}

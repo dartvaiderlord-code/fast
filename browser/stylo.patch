@@ -1,0 +1,57 @@
+--- a/servo/selector_parser.rs
++++ b/servo/selector_parser.rs
+@@ -388,6 +388,8 @@
+     Indeterminate,
+     Invalid,
+     Lang(Lang),
++    DirLtr,
++    DirRtl,
+     Link,
+     Modal,
+     MozInert,
+@@ -443,6 +445,8 @@
+         }
+ 
+         dest.write_str(match *self {
++            Self::DirLtr => ":dir(ltr)",
++            Self::DirRtl => ":dir(rtl)",
+             Self::Active => ":active",
+             Self::AnyLink => ":any-link",
+             Self::Autofill => ":autofill",
+@@ -531,7 +535,7 @@
+             Self::UserValid => ElementState::USER_VALID,
+             Self::Valid => ElementState::VALID,
+             Self::Visited => ElementState::VISITED,
+-            Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
++            Self::DirLtr | Self::DirRtl | Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
+                 ElementState::empty()
+             },
+         }
+@@ -690,6 +694,16 @@
+         after_part: bool,
+     ) -> Result<NonTSPseudoClass, ParseError> {
+         let pseudo_class = match_ignore_ascii_case! { &name,
++            "dir" if !after_part => {
++                let direction = parser.expect_ident()?;
++                if direction.eq_ignore_ascii_case("rtl") {
++                    NonTSPseudoClass::DirRtl
++                } else if direction.eq_ignore_ascii_case("ltr") {
++                    NonTSPseudoClass::DirLtr
++                } else {
++                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
++                }
++            },
+             "lang" if !after_part => {
+                 NonTSPseudoClass::Lang(parser.expect_ident_or_string()?.as_ref().into())
+             },
+--- a/invalidation/element/invalidation_map.rs
++++ b/invalidation/element/invalidation_map.rs
+@@ -702,6 +702,8 @@
+             add_attr_dependency(&local_name!("multiple"), collector)?;
+             return add_attr_dependency(&local_name!("size"), collector);
+         },
++        #[cfg(feature = "servo")]
++        NonTSPseudoClass::DirLtr | NonTSPseudoClass::DirRtl => local_name!("dir"),
+         NonTSPseudoClass::Lang(..) => local_name!("lang"),
+         NonTSPseudoClass::CustomState(ref name) => {
+             return add_custom_state_dependency(&name.0, collector);
