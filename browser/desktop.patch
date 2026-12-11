@@ -89,9 +89,18 @@ index 09a71d3..4ed22d4 100644
              res.compile().unwrap();
          }
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
-index a8a5a48..f18a401 100644
+index a8a5a48..bff7c06 100644
 --- a/ports/servoshell/desktop/gui.rs
 +++ b/ports/servoshell/desktop/gui.rs
+@@ -25,7 +25,7 @@ use dpi::PhysicalSize;
+ use egui::text::{CCursor, CCursorRange};
+ use egui::text_edit::TextEditState;
+ use egui::{
+-    Button, FontDefinitions, Id, Key, Label, LayerId, Modifiers, Order, PaintCallback, Panel, Vec2,
++    Button, FontDefinitions, Id, Key, Label, LayerId, Order, PaintCallback, Panel, Vec2,
+     WidgetInfo, WidgetType,
+ };
+ #[cfg(any(
 @@ -76,6 +76,8 @@ pub struct Gui {
      toolbar_height: Length<f32, DeviceIndependentPixel>,
  
@@ -110,21 +119,33 @@ index a8a5a48..f18a401 100644
              load_status: LoadStatus::Complete,
              status_text: None,
              tooltip: None,
-@@ -304,6 +308,13 @@ impl Gui {
+@@ -304,6 +308,25 @@ impl Gui {
          self.webview_widget_focused = focused;
      }
  
++    fn select_address(ctx: &egui::Context, id: Id, location: &str) {
++        let mut state = TextEditState::load(ctx, id).unwrap_or_default();
++        state.cursor.set_char_range(Some(CCursorRange::two(
++            CCursor::new(0),
++            CCursor::new(location.chars().count()),
++        )));
++        state.store(ctx, id);
++    }
++
 +    pub(crate) fn focus_location(&mut self) {
 +        self.webview_widget_focused = false;
-+        self.context.egui_ctx.memory_mut(|memory| {
-+            memory.request_focus(Id::new("location_input"));
-+        });
++        let ctx = &self.context.egui_ctx;
++        let id = Id::new("location_input");
++        ctx.memory_mut(|memory| memory.request_focus(id));
++        // Winit runs between egui frames. By the next frame the editor may
++        // already have focus, so gained_focus alone can miss the selection.
++        Self::select_address(ctx, id, &self.location);
 +    }
 +
      pub(crate) fn on_window_event(
          &mut self,
          winit_window: &Window,
-@@ -439,6 +450,7 @@ impl Gui {
+@@ -439,6 +462,7 @@ impl Gui {
  
          let winit_window = headed_window.winit_window();
          context.run(winit_window, |ctx| {
@@ -132,7 +153,7 @@ index a8a5a48..f18a401 100644
              load_pending_favicons(ctx, window, favicon_textures);
  
              // TODO: While in fullscreen add some way to mitigate the increased phishing risk
-@@ -510,6 +522,44 @@ impl Gui {
+@@ -510,6 +534,44 @@ impl Gui {
                                  ui.available_size(),
                                  egui::Layout::right_to_left(egui::Align::Center),
                                  |ui| {
@@ -177,7 +198,7 @@ index a8a5a48..f18a401 100644
                                      let mut experimental_preferences_enabled =
                                          state.experimental_preferences_enabled();
                                      let prefs_toggle = ui
-@@ -536,7 +586,7 @@ impl Gui {
+@@ -536,35 +598,14 @@ impl Gui {
                                          ui.available_size(),
                                          egui::TextEdit::singleline(location)
                                              .id(location_id)
@@ -186,20 +207,52 @@ index a8a5a48..f18a401 100644
                                      );
  
                                      if location_field.changed() {
-@@ -562,7 +612,7 @@ impl Gui {
-                                         // Select the whole input.
-                                         state.cursor.set_char_range(Some(CCursorRange::two(
-                                             CCursor::new(0),
--                                            CCursor::new(location.len()),
-+                                            CCursor::new(location.chars().count()),
-                                         )));
-                                         state.store(ui.ctx(), location_id);
+                                         *location_dirty = true;
                                      }
+-                                    // Handle adddress bar shortcut.
+-                                    if ui.input(|i| {
+-                                        if cfg!(target_os = "macos") {
+-                                            i.clone().consume_key(Modifiers::COMMAND, Key::L)
+-                                        } else {
+-                                            i.clone().consume_key(Modifiers::COMMAND, Key::L) ||
+-                                                i.clone().consume_key(Modifiers::ALT, Key::D)
+-                                        }
+-                                    }) {
+-                                        // The focus request immediately makes gained_focus return true.
+-                                        location_field.request_focus();
+-                                    }
+-                                    // Select address bar text when it's focused (click or shortcut).
+-                                    if location_field.gained_focus() &&
+-                                        let Some(mut state) =
+-                                            TextEditState::load(ui.ctx(), location_id)
+-                                    {
+-                                        // Select the whole input.
+-                                        state.cursor.set_char_range(Some(CCursorRange::two(
+-                                            CCursor::new(0),
+-                                            CCursor::new(location.len()),
+-                                        )));
+-                                        state.store(ui.ctx(), location_id);
++                                    if location_field.gained_focus() {
++                                        Self::select_address(ui.ctx(), location_id, location);
+                                     }
+                                     // Navigate to address when enter is pressed in the address bar.
+                                     if location_field.lost_focus() &&
 diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
-index 3365062..761a74e 100644
+index 3365062..bf49135 100644
 --- a/ports/servoshell/desktop/headed_window.rs
 +++ b/ports/servoshell/desktop/headed_window.rs
-@@ -60,7 +60,7 @@ use crate::window::{
+@@ -35,7 +35,9 @@ use winit::event::{
+     ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+ };
+ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+-use winit::keyboard::{Key as LogicalKey, ModifiersState, NamedKey as WinitNamedKey};
++use winit::keyboard::{
++    Key as LogicalKey, KeyCode, ModifiersState, NamedKey as WinitNamedKey, PhysicalKey,
++};
+ #[cfg(target_os = "linux")]
+ use winit::platform::wayland::WindowAttributesExtWayland;
+ #[cfg(any(target_os = "linux", target_os = "windows"))]
+@@ -60,7 +62,7 @@ use crate::window::{
      ServoShellWindowId, TopLevelWebViewCreationRequest,
  };
  
@@ -208,7 +261,7 @@ index 3365062..761a74e 100644
  
  pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
  
-@@ -206,7 +206,7 @@ impl HeadedWindow {
+@@ -206,7 +208,7 @@ impl HeadedWindow {
  
          #[cfg(any(target_os = "linux", target_os = "windows"))]
          {
@@ -217,22 +270,46 @@ index 3365062..761a74e 100644
              winit_window.set_window_icon(Some(load_icon(icon_bytes)));
          }
  
-@@ -419,8 +419,14 @@ impl HeadedWindow {
-             return false;
-         };
+@@ -298,6 +300,22 @@ impl HeadedWindow {
+         &self.winit_window
+     }
  
-+        let focus_location = || {
-+            self.gui.borrow_mut().focus_location();
-+            self.winit_window.request_redraw();
++    fn is_location_shortcut(&self, event: &KeyEvent) -> bool {
++        let modifiers = keyboard_modifiers_from_winit_modifiers(self.modifiers_state.get());
++        let (letter, physical) = if modifiers == CMD_OR_CONTROL {
++            ("l", KeyCode::KeyL)
++        } else if !cfg!(target_os = "macos") && modifiers == Modifiers::ALT {
++            ("d", KeyCode::KeyD)
++        } else {
++            return false;
 +        };
-         let mut handled = true;
-         ShortcutMatcher::from_event(key_event.event.clone())
-+            .shortcut(CMD_OR_CONTROL, 'L', focus_location)
-+            .optional_shortcut(!cfg!(target_os = "macos"), Modifiers::ALT, 'D', focus_location)
-             .shortcut(CMD_OR_CONTROL, 'W', || {
-                 window.close_webview(active_webview.id());
-             })
-@@ -929,6 +935,7 @@ impl PlatformWindow for HeadedWindow {
++        match &event.logical_key {
++            LogicalKey::Character(key) if key.is_ascii() => key.eq_ignore_ascii_case(letter),
++            // Keep shortcuts available with Cyrillic and other non-Latin layouts.
++            _ => event.physical_key == PhysicalKey::Code(physical),
++        }
++    }
++
+     fn handle_keyboard_input(
+         &self,
+         state: Rc<RunningAppState>,
+@@ -667,6 +685,15 @@ impl HeadedWindow {
+                 window.queue_user_interface_command(UserInterfaceCommand::Back);
+                 consumed = true;
+             },
++            WindowEvent::KeyboardInput { ref event, .. }
++                if self.is_location_shortcut(event) && !self.is_fullscreen_from_document() =>
++            {
++                if event.state == ElementState::Pressed {
++                    self.gui.borrow_mut().focus_location();
++                    self.winit_window.request_redraw();
++                }
++                consumed = true;
++            },
+             WindowEvent::KeyboardInput { .. } if self.gui.borrow().webview_widget_focused() => {
+                 // Keyboard events should go to the WebView unless some other GUI
+                 // component has keyboard focus.
+@@ -929,6 +956,7 @@ impl PlatformWindow for HeadedWindow {
                      .or_else(|| webview.url().map(|url| url.to_string()))
              })
              .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());

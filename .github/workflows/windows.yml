@@ -76,12 +76,14 @@ jobs:
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: python tests/nautilus/web.py dist/Nautilus.exe
   packaged:
-    if: ${{ inputs.package_run != '' }}
+    needs: browser
+    if: ${{ !cancelled() && (inputs.package_run != '' || needs.browser.result == 'success') }}
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - name: Identify the browser revision
+        if: ${{ inputs.package_run != '' }}
         shell: pwsh
         env:
           SOURCE_RUN: ${{ inputs.package_run }}
@@ -97,7 +99,7 @@ jobs:
         with:
           name: Nautilus-windows-x64
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.package_run }}
+          run-id: ${{ inputs.package_run || github.run_id }}
       - name: Verify and unpack
         shell: pwsh
         run: |
