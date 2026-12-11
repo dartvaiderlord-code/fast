@@ -85,6 +85,7 @@ def controls(exe):
 using System;
 using System.Runtime.InteropServices;
 public class Native {
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
     public struct Point { public int X, Y; }
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref Point p);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -94,6 +95,9 @@ public class Native {
         $p = Get-Process -Id $env:TEST_BROWSER_PID
         $shell = New-Object -ComObject WScript.Shell
         if (-not $shell.AppActivate([int]$env:TEST_BROWSER_PID)) { throw 'Cannot focus browser' }
+        # GitHub's desktop may be just 1024px wide and place the window partly off screen.
+        [void][Native]::SetWindowPos($p.MainWindowHandle,[IntPtr]::Zero,0,0,0,0,1)
+        Start-Sleep -Milliseconds 300
         $point = New-Object Native+Point
         $point.X = [int]$env:TEST_X
         $point.Y = [int]$env:TEST_Y
@@ -108,14 +112,17 @@ public class Native {
                        env={**os.environ, "TEST_BROWSER_PID": str(pid), "TEST_X": str(x), "TEST_Y": str(y)})
         time.sleep(.65)
 
-    with browser(exe, ["--window-size=1024x740", "servo:config"], headless=False) as s:
+    with browser(exe, ["--window-size=800x600", "servo:config"], headless=False) as s:
         pref = "navigator.servo.getBoolPreference('dom_sanitizer_enabled')"
         assert s.js("return " + pref) is False
+        time.sleep(1)
         width, ratio = s.js("return [innerWidth,devicePixelRatio]")
+        print("Native window logical width and scale", width, ratio, flush=True)
         def press(x, y):
             click(s.pid, round(x * ratio), round(y * ratio))
 
         press(width - 24, 61)
+        snapshot(s.pid, 'laboratory')
         s.wait(pref)
         press(width - 24, 61)
         s.wait("!" + pref)
