@@ -4,7 +4,31 @@ import os
 from pathlib import Path
 import subprocess
 
-from web import browser, fixture
+from web import browser, fixture, local_app
+
+
+def media_and_forms(exe):
+    with fixture() as base:
+        for mode in ("eco", "balanced", "speed"):
+            with browser(exe, ["--mode", mode]) as s:
+                local_app(s, base)
+                s.go(base + "/details.html")
+                s.js("""
+                    const video = document.createElement("video");
+                    video.id = "clip";
+                    video.muted = true;
+                    video.width = 320;
+                    video.src = "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm";
+                    const play = document.createElement("button");
+                    play.textContent = "Play";
+                    play.onclick = () => video.play();
+                    document.body.prepend(play, video);
+                """)
+                s.click("button")
+                s.wait("clip.videoWidth > 0 && clip.readyState >= 2 && clip.currentTime >= 0.5", timeout=25)
+                s.js("clip.pause(); clip.currentTime = 2.5")
+                s.wait("clip.paused && !clip.seeking && Math.abs(clip.currentTime - 2.5) < 0.15")
+                print(f"PASS {mode} played, paused and sought within a WebM video", flush=True)
 
 
 def map_zoom(exe):
@@ -96,6 +120,7 @@ public class Mouse {
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
-    parser.add_argument("scenario", choices=["map", "desktop"])
+    scenarios = {"map": map_zoom, "desktop": address_bar, "media": media_and_forms}
+    parser.add_argument("scenario", choices=scenarios)
     args = parser.parse_args()
-    (map_zoom if args.scenario == "map" else address_bar)(args.binary.resolve())
+    scenarios[args.scenario](args.binary.resolve())

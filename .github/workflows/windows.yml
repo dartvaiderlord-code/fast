@@ -115,3 +115,6 @@ jobs:
       - name: Navigate from the native address bar
         if: ${{ !cancelled() }}
         run: python tests/nautilus/packaged.py package/Nautilus.exe desktop
+      - name: Check form submission and WebM playback in every mode
+        if: ${{ !cancelled() }}
+        run: python tests/nautilus/packaged.py package/Nautilus.exe media
