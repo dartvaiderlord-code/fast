@@ -1,0 +1,35 @@
+"""Materialize the pinned Servo source and apply Nautilus's desktop changes."""
+from pathlib import Path
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT / "engine"
+REVISION = "4e136d8ef31b7c4748fbfac606ca463f3efd7537"
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(ENGINE), *args], text=True).strip()
+
+
+if not ENGINE.exists():
+    ENGINE.mkdir()
+    git("init")
+    git("remote", "add", "origin", "https://github.com/servo/servo.git")
+    git("sparse-checkout", "set", "components", "ffi", "ports", "resources", "etc",
+        "support", "python", "tests/unit", "tests/capi", ".cargo")
+    git("fetch", "--filter=blob:none", "--depth=1", "origin", REVISION)
+    git("checkout", "--detach", "FETCH_HEAD")
+if git("rev-parse", "HEAD") != REVISION:
+    raise SystemExit(f"Expected Servo {REVISION} in {ENGINE}")
+patch = ROOT / "browser/desktop.patch"
+if patch.exists():
+    cmd = ["git", "-C", str(ENGINE), "apply", "--whitespace=nowarn"]
+    applied = subprocess.run(cmd + ["--reverse", "--check", str(patch)], capture_output=True)
+    if applied.returncode:
+        subprocess.run(cmd + [str(patch)], check=True)
+for path in (ROOT / "browser/files").rglob("*"):
+    if path.is_file():
+        dest = ENGINE / path.relative_to(ROOT / "browser/files")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, dest)

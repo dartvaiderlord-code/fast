@@ -1,109 +1,62 @@
-name: Rusty Windows
-
+name: Nautilus Windows
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [feature/nautilus]
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: rusty-windows-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  windows:
+  browser:
     runs-on: windows-2022
-    timeout-minutes: 18
+    timeout-minutes: 150
     env:
       CARGO_TERM_COLOR: always
+      RUSTUP_TOOLCHAIN: 1.99.1
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
       - uses: actions/checkout@v5
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v5
         with:
-          components: rustfmt
-          targets: x86_64-pc-windows-msvc
+          repository: servo/servo
+          ref: 4e136d8ef31b7c4748fbfac606ca463f3efd7537
+          path: engine
+          sparse-checkout: |
+            components
+            ffi
+            ports
+            resources
+            etc
+            support
+            python
+            tests/unit
+            tests/capi
+            .cargo
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.13'
-      - name: Check formatting and test
-        run: |
-          cargo fmt --all --check
-          cargo test --locked --target x86_64-pc-windows-msvc
-      - name: Build Rusty for Windows x64
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc
-      - name: Get the previous Windows build for manual memory comparisons
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'rusty-baseline'
-          gh release download v0.3.1 --repo dartvaiderlord-code/fast --pattern 'Rusty-0.3.1-windows-x64.zip' --dir $dir
-          $zip = Join-Path $dir 'Rusty-0.3.1-windows-x64.zip'
-          if ((Get-FileHash $zip).Hash -ne 'aaa570e26282a5a7ca865fecffb01095f51fe396f73c01c6f9a03aaa225d0b81') {
-            throw 'Unexpected v0.3.1 archive hash'
-          }
-          Expand-Archive $zip -DestinationPath $dir
-          "RUSTY_BASELINE_EXE=$dir/Rusty.exe" >> $env:GITHUB_ENV
-      - name: Exercise the native app and WebView2
-        run: ./tests/smoke.ps1 -Executable target/x86_64-pc-windows-msvc/release/Rusty.exe -BaselineExecutable $env:RUSTY_BASELINE_EXE
-      - uses: actions/upload-artifact@v4
-        if: always()
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v8
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: rusty-windows-preview
-          path: ${{ runner.temp }}/rusty-previews/
-          if-no-files-found: ignore
-      - name: Package Windows build
+          workspaces: engine
+          cache-on-failure: true
+      - name: Build Nautilus with Servo
+        shell: pwsh
+        run: ./scripts/build.ps1
+      - name: Package browser
+        shell: pwsh
         run: |
-          $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
-          $version = ($metadata.packages | Where-Object name -eq 'rusty-desktop').version
-          New-Item -ItemType Directory -Path release | Out-Null
-          $name = "Rusty-$version-windows-x64.zip"
-          Compress-Archive -Path target/x86_64-pc-windows-msvc/release/Rusty.exe, README.md -DestinationPath "release/$name"
-          $sha = (Get-FileHash "release/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$sha  $name" | Set-Content release/SHA256SUMS.txt -Encoding ascii
-          $version | Set-Content release/version.txt -Encoding ascii
+          Compress-Archive -Path dist/* -DestinationPath Nautilus-windows-x64.zip
+          $hash = (Get-FileHash Nautilus-windows-x64.zip).Hash.ToLowerInvariant()
+          "$hash  Nautilus-windows-x64.zip" | Set-Content SHA256SUMS.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: rusty-windows-x64
-          path: release/
-          if-no-files-found: error
-
-  release:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: windows
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: rusty-windows-x64
-          path: release
-      - name: Publish Windows preview
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          version="$(tr -d '\r\n' < release/version.txt)"
-          tag="v$version"
-          zip="Rusty-$version-windows-x64.zip"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists."
-            exit 0
-          fi
-          cat > release-notes.md <<NOTES
-          Rusty $version для Windows 10 и 11 (x64). Распакуйте архив и запустите Rusty.exe.
-          Для просмотра сайтов нужен Microsoft Edge WebView2 Evergreen Runtime.
-
-          Сборка без цифровой подписи. Автоматический тест браузера на Windows пройден.
-          Подробности сборки: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-          NOTES
-          gh release create "$tag" "release/$zip" release/SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "Rusty $version для Windows" \
-            --notes-file release-notes.md --prerelease --latest=false
+          name: Nautilus-windows-x64
+          path: |
+            Nautilus-windows-x64.zip
+            SHA256SUMS.txt
+      - name: Exercise browser and sites
+        run: python tests/nautilus/web.py dist/Nautilus.exe

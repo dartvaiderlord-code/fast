@@ -1,1 +1,5 @@
 /target/
+/engine/
+/dist/
+/Nautilus-windows-x64.zip
+/SHA256SUMS.txt
