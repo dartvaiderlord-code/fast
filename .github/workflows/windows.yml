@@ -3,10 +3,17 @@ on:
   push:
     branches: [feature/nautilus]
   workflow_dispatch:
+    inputs:
+      package_run:
+        description: Existing Nautilus build run to check on a clean Windows machine
+        type: string
+        required: false
 permissions:
   contents: read
+  actions: read
 jobs:
   browser:
+    if: ${{ !inputs.package_run }}
     runs-on: windows-2022
     timeout-minutes: 150
     env:
@@ -68,3 +75,41 @@ jobs:
       - name: Exercise browser and sites
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: python tests/nautilus/web.py dist/Nautilus.exe
+  packaged:
+    if: ${{ inputs.package_run != '' }}
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Identify the browser revision
+        shell: pwsh
+        env:
+          SOURCE_RUN: ${{ inputs.package_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:SOURCE_RUN -notmatch '^[0-9]+$') { throw 'Expected a numeric run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SOURCE_RUN" | ConvertFrom-Json
+          if ($run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or $run.head_branch -ne 'feature/nautilus' -or $run.path -ne '.github/workflows/windows.yml') {
+            throw 'Expected a Nautilus Windows build from this repository'
+          }
+          Write-Host "Testing packaged revision $($run.head_sha)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: Nautilus-windows-x64
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.package_run }}
+      - name: Verify and unpack
+        shell: pwsh
+        run: |
+          $zip = 'Nautilus-windows-x64.zip'
+          $expected = ((Get-Content SHA256SUMS.txt -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash $zip).Hash -ne $expected) { throw 'Invalid package checksum' }
+          Expand-Archive $zip -DestinationPath package
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Exercise OpenStreetMap in the unpacked browser
+        run: python tests/nautilus/packaged.py package/Nautilus.exe map
+      - name: Navigate from the native address bar
+        if: ${{ !cancelled() }}
+        run: python tests/nautilus/packaged.py package/Nautilus.exe desktop

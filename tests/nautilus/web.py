@@ -67,13 +67,13 @@ class Session:
 
 
 @contextlib.contextmanager
-def browser(exe, args):
+def browser(exe, args, *, headless=True):
     with tempfile.TemporaryDirectory() as profile:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         session = Session(f"http://127.0.0.1:{port}")
-        proc = subprocess.Popen([str(exe), "--headless", f"--webdriver={port}",
+        proc = subprocess.Popen([str(exe), *(["--headless"] if headless else []), f"--webdriver={port}",
                                  f"--config-dir={profile}", *args])
         try:
             for _ in range(200):
