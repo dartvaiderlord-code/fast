@@ -1,0 +1,199 @@
+diff --git a/ports/servoshell/Cargo.toml b/ports/servoshell/Cargo.toml
+index f5a6577..52ffbf0 100644
+--- a/ports/servoshell/Cargo.toml
++++ b/ports/servoshell/Cargo.toml
+@@ -27,10 +27,10 @@ workspace = true
+ winresource = { workspace = true }
+ 
+ [package.metadata.winresource]
+-FileDescription = "ServoShell"
++FileDescription = "Наутилус"
+ LegalCopyright = "© The Servo Project Developers"
+-OriginalFilename = "servoshell.exe"
+-ProductName = "ServoShell"
++OriginalFilename = "Nautilus.exe"
++ProductName = "Наутилус"
+ 
+ [features]
+ # Don't add new features to `default` directly. Add to `default_base` instead.
+diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
+index 84f78c9..4cf7a76 100644
+--- a/ports/servoshell/desktop/gui.rs
++++ b/ports/servoshell/desktop/gui.rs
+@@ -68,6 +68,7 @@ pub struct Gui {
+     toolbar_height: Length<f32, DeviceIndependentPixel>,
+ 
+     location: String,
++    mode_error: Option<String>,
+ 
+     /// Whether the location has been edited by the user without clicking Go.
+     location_dirty: bool,
+@@ -256,6 +257,7 @@ impl Gui {
+             toolbar_height: Default::default(),
+             location: initial_url.to_string(),
+             location_dirty: false,
++            mode_error: None,
+             load_status: LoadStatus::Complete,
+             status_text: None,
+             can_go_back: false,
+@@ -414,6 +416,7 @@ impl Gui {
+ 
+         let winit_window = headed_window.winit_window();
+         context.run(winit_window, |ctx| {
++            favicon_textures.retain(|id, _| window.webview_by_id(*id).is_some());
+             load_pending_favicons(ctx, window, favicon_textures);
+ 
+             // TODO: While in fullscreen add some way to mitigate the increased phishing risk
+@@ -485,6 +488,18 @@ impl Gui {
+                                 ui.available_size(),
+                                 egui::Layout::right_to_left(egui::Align::Center),
+                                 |ui| {
++                                    let memory = &state.servoshell_preferences.memory;
++                                    ui.menu_button(memory.active.label(), |ui| {
++                                        ui.label("Режим при следующем запуске");
++                                        for mode in crate::nautilus::Mode::ALL {
++                                            if ui.selectable_label(memory.next.get() == mode, mode.label()).clicked() {
++                                                self.mode_error = memory.save(mode).err().map(|e| e.to_string());
++                                            }
++                                        }
++                                        if let Some(error) = &self.mode_error {
++                                            ui.colored_label(ui.visuals().error_fg_color, error);
++                                        }
++                                    });
+                                     let mut experimental_preferences_enabled =
+                                         state.experimental_preferences_enabled();
+                                     let prefs_toggle = ui
+@@ -511,7 +526,7 @@ impl Gui {
+                                         ui.available_size(),
+                                         egui::TextEdit::singleline(location)
+                                             .id(location_id)
+-                                            .hint_text("Search or enter address"),
++                                            .hint_text("Поиск или адрес"),
+                                     );
+ 
+                                     if location_field.changed() {
+diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
+index 7572dfb..7c2ede0 100644
+--- a/ports/servoshell/desktop/headed_window.rs
++++ b/ports/servoshell/desktop/headed_window.rs
+@@ -57,7 +57,7 @@ use crate::window::{
+     ServoShellWindowId, TopLevelWebViewCreationRequest,
+ };
+ 
+-pub(crate) const INITIAL_WINDOW_TITLE: &str = "Servo";
++pub(crate) const INITIAL_WINDOW_TITLE: &str = "Наутилус";
+ 
+ pub struct HeadedWindow {
+     /// The [`EventLoopProxy`] for this [`HeadedWindow`].
+@@ -845,6 +845,7 @@ impl PlatformWindow for HeadedWindow {
+                     .or_else(|| webview.url().map(|url| url.to_string()))
+             })
+             .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());
++        let title = if title == INITIAL_WINDOW_TITLE { title } else { format!("{title} — Наутилус") };
+         if title != *self.last_title.borrow() {
+             self.winit_window.set_title(&title);
+             *self.last_title.borrow_mut() = title;
+diff --git a/ports/servoshell/lib.rs b/ports/servoshell/lib.rs
+index 399e0c4..72f4300 100644
+--- a/ports/servoshell/lib.rs
++++ b/ports/servoshell/lib.rs
+@@ -17,6 +17,7 @@ pub(crate) mod desktop;
+ mod egl;
+ #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+ mod panic_hook;
++mod nautilus;
+ mod parser;
+ mod prefs;
+ #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+diff --git a/ports/servoshell/prefs.rs b/ports/servoshell/prefs.rs
+index 236106c..2812eef 100644
+--- a/ports/servoshell/prefs.rs
++++ b/ports/servoshell/prefs.rs
+@@ -55,6 +55,7 @@ pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
+ #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
+ #[derive(Clone)]
+ pub(crate) struct ServoShellPreferences {
++    pub(crate) memory: crate::nautilus::ModeSettings,
+     /// A URL to load when starting servoshell.
+     pub url: Option<String>,
+     /// An override value for the device pixel ratio.
+@@ -113,10 +114,11 @@ pub(crate) struct ServoShellPreferences {
+ impl Default for ServoShellPreferences {
+     fn default() -> Self {
+         Self {
++            memory: Default::default(),
+             clean_shutdown: false,
+             device_pixel_ratio_override: None,
+             headless: false,
+-            homepage: "https://servo.org".into(),
++            homepage: "servo:newtab".into(),
+             initial_window_size: Size2D::new(1024, 740),
+             no_native_titlebar: true,
+             screen_size_override: None,
+@@ -148,7 +150,7 @@ impl Default for ServoShellPreferences {
+ ))]
+ pub fn default_config_dir() -> Option<PathBuf> {
+     let mut config_dir = ::dirs::config_dir().unwrap();
+-    config_dir.push("servo");
++    config_dir.push("nautilus");
+     config_dir.push("default");
+     Some(config_dir)
+ }
+@@ -166,14 +168,14 @@ pub fn default_config_dir() -> Option<PathBuf> {
+     // FIXME: use `config_dir()` ($HOME/Library/Preferences)
+     // instead of `data_dir()` ($HOME/Library/Application Support) ?
+     let mut config_dir = ::dirs::data_dir().unwrap();
+-    config_dir.push("Servo");
++    config_dir.push("Nautilus");
+     Some(config_dir)
+ }
+ 
+ #[cfg(target_os = "windows")]
+ pub fn default_config_dir() -> Option<PathBuf> {
+     let mut config_dir = ::dirs::config_dir().unwrap();
+-    config_dir.push("Servo");
++    config_dir.push("Nautilus");
+     Some(config_dir)
+ }
+ 
+@@ -380,6 +382,10 @@ fn map_debug_options(arg: String) -> Vec<String> {
+ #[bpaf(options, version(VERSION), usage("servoshell [OPTIONS] URL"))]
+ // Newlines in comments are intentional to have the right formatting for the help message.
+ struct CmdArgs {
++    /// Engine memory and parallelism policy for this session.
++    #[bpaf(argument("eco|balanced|speed"))]
++    mode: Option<crate::nautilus::Mode>,
++
+     /// Background Hang Monitor enabled.
+     #[bpaf(short('B'), long("bhm"))]
+     background_hang_monitor: bool,
+@@ -583,7 +589,7 @@ struct CmdArgs {
+     zealous_gc: bool,
+ 
+     /// The url we should load.
+-    #[bpaf(positional("URL"), fallback(String::from("https://www.servo.org")))]
++    #[bpaf(positional("URL"), fallback(String::from("servo:newtab")))]
+     url: String,
+ }
+ 
+@@ -696,6 +702,12 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
+ 
+     let mut preferences = get_preferences(&cmd_args.prefs_file, &config_dir);
+ 
++    let memory = crate::nautilus::ModeSettings::load(config_dir.as_deref(), cmd_args.mode);
++    memory.active.apply(&mut preferences);
++    preferences.dom_indexeddb_enabled = true;
++    preferences.dom_intersection_observer_enabled = true;
++    preferences.dom_fontface_enabled = true;
++    preferences.layout_css_container_queries_enabled = true;
+     update_preferences_from_command_line_arguments(&mut preferences, &cmd_args);
+ 
+     // FIXME: enable JIT compilation on 32-bit Android after the startup crash issue (#31134) is fixed.
+@@ -719,6 +731,7 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
+     }
+ 
+     let servoshell_preferences = ServoShellPreferences {
++        memory,
+         url: Some(cmd_args.url),
+         no_native_titlebar: cmd_args.no_native_titlebar,
+         device_pixel_ratio_override: cmd_args.device_pixel_ratio,

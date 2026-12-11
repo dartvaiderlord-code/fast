@@ -33,6 +33,8 @@ jobs:
             python
             tests/unit
             tests/capi
+            tests/wpt/tests/tools
+            third_party
             .cargo
       - uses: dtolnay/rust-toolchain@master
         with:

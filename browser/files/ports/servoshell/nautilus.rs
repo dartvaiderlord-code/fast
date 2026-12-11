@@ -1,0 +1,86 @@
+// Copyright 2026 Nautilus contributors. SPDX-License-Identifier: MPL-2.0
+use std::cell::Cell;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use servo::Preferences;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Eco,
+    #[default]
+    Balanced,
+    Speed,
+}
+
+impl FromStr for Mode {
+    type Err = &'static str;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name.trim() {
+            "eco" => Ok(Self::Eco),
+            "balanced" => Ok(Self::Balanced),
+            "speed" => Ok(Self::Speed),
+            _ => Err("expected eco, balanced, or speed"),
+        }
+    }
+}
+
+impl Mode {
+    pub(crate) const ALL: [Self; 3] = [Self::Eco, Self::Balanced, Self::Speed];
+
+    fn key(self) -> &'static str {
+        match self { Self::Eco => "eco", Self::Balanced => "balanced", Self::Speed => "speed" }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self { Self::Eco => "Экономия", Self::Balanced => "Баланс", Self::Speed => "Скорость" }
+    }
+
+    pub(crate) fn apply(self, prefs: &mut Preferences) {
+        // The HTTP cache measures weight, not bytes. BFCache depth is per direction.
+        let (http_weight, history_depth, layout, render, network, canvas) = match self {
+            Self::Eco => (1000, 1, 1, 1, 2, 0),
+            Self::Balanced => (3500, 5, 2, 2, 4, 2),
+            Self::Speed => (7500, 20, 4, 4, 6, 3),
+        };
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+        prefs.network_http_cache_size = http_weight;
+        prefs.session_history_max_length = history_depth;
+        prefs.layout_threads = layout.min(cores) as i64;
+        prefs.thread_pool_workers_max = render.min(cores);
+        prefs.thread_pool_webrender_workers_max = render.min(cores);
+        prefs.thread_pool_async_runtime_workers_max = network.min(cores);
+        prefs.thread_pool_canvas_workers = canvas.min(cores);
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ModeSettings {
+    pub(crate) active: Mode,
+    pub(crate) next: Cell<Mode>,
+    path: Option<PathBuf>,
+}
+
+impl ModeSettings {
+    pub(crate) fn load(dir: Option<&Path>, override_mode: Option<Mode>) -> Self {
+        let path = dir.map(|dir| dir.join("nautilus-mode"));
+        let saved = path.as_ref().and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|text| text.parse().ok()).unwrap_or_default();
+        Self { active: override_mode.unwrap_or(saved), next: Cell::new(saved), path }
+    }
+
+    pub(crate) fn save(&self, mode: Mode) -> io::Result<()> {
+        let path = self.path.as_ref().ok_or_else(|| io::Error::other("Профиль недоступен"))?;
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(mode.key().as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)?;
+        self.next.set(mode);
+        Ok(())
+    }
+}

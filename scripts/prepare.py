@@ -17,7 +17,7 @@ if not ENGINE.exists():
     git("init")
     git("remote", "add", "origin", "https://github.com/servo/servo.git")
     git("sparse-checkout", "set", "components", "ffi", "ports", "resources", "etc",
-        "support", "python", "tests/unit", "tests/capi", ".cargo")
+        "support", "python", "tests/unit", "tests/capi", "tests/wpt/tests/tools", "third_party", ".cargo")
     git("fetch", "--filter=blob:none", "--depth=1", "origin", REVISION)
     git("checkout", "--detach", "FETCH_HEAD")
 if git("rev-parse", "HEAD") != REVISION:

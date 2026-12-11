@@ -1,0 +1,200 @@
+"""Black-box checks against the Servo instance inside the supplied browser."""
+import argparse
+import contextlib
+import functools
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from urllib import error, request
+
+ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+ENTER = "\ue007"
+CTRL = "\ue009"
+RESET = "\ue000"
+
+
+class Session:
+    def __init__(self, base):
+        self.base = base
+        self.id = ""
+
+    def call(self, method, path, body=None, timeout=35):
+        data = json.dumps(body).encode() if body is not None else None
+        req = request.Request(self.base + self.id + path, data=data, method=method,
+                              headers={"Content-Type": "application/json"})
+        try:
+            with request.urlopen(req, timeout=timeout) as response:
+                return json.load(response)["value"]
+        except error.HTTPError as ex:
+            raise RuntimeError(ex.read().decode(errors="replace")[:2000]) from ex
+
+    def go(self, url):
+        self.call("POST", "/url", {"url": url})
+
+    def js(self, script, *args):
+        return self.call("POST", "/execute/sync", {"script": script, "args": args})
+
+    def wait(self, script, timeout=12):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            value = self.js("return " + script)
+            if value:
+                return value
+            time.sleep(.15)
+        raise AssertionError(f"{self.js('return location.href')} timed out waiting for {script}")
+
+    def element(self, selector):
+        return self.call("POST", "/element", {"using": "css selector", "value": selector})[ELEMENT]
+
+    def click(self, selector):
+        self.call("POST", "/element/" + self.element(selector) + "/click", {})
+
+    def type(self, selector, text):
+        self.call("POST", "/element/" + self.element(selector) + "/value", {"text": text})
+
+    def double_click(self, selector):
+        origin = {ELEMENT: self.element(selector)}
+        actions = [{"type": "pointerMove", "origin": origin, "x": 0, "y": 0}]
+        for _ in range(2):
+            actions.extend([{"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}])
+        self.call("POST", "/actions", {"actions": [{"type": "pointer", "id": "mouse",
+                  "parameters": {"pointerType": "mouse"}, "actions": actions}]})
+
+
+@contextlib.contextmanager
+def browser(exe, args):
+    with tempfile.TemporaryDirectory() as profile:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        session = Session(f"http://127.0.0.1:{port}")
+        proc = subprocess.Popen([str(exe), "--headless", f"--webdriver={port}",
+                                 f"--config-dir={profile}", *args])
+        try:
+            for _ in range(200):
+                if proc.poll() is not None:
+                    raise RuntimeError(f"Browser exited with {proc.returncode}")
+                try:
+                    if session.call("GET", "/status", timeout=1)["ready"]:
+                        break
+                except (OSError, RuntimeError):
+                    pass
+                time.sleep(.1)
+            else:
+                raise TimeoutError("Servo WebDriver startup")
+            info = session.call("POST", "/session", {"capabilities": {"alwaysMatch": {}}})
+            assert info["capabilities"]["browserName"] == "servo", info
+            session.id = "/session/" + info["sessionId"]
+            session.call("POST", "/timeouts", {"pageLoad": 25000, "script": 15000})
+            yield session
+        finally:
+            if session.id and proc.poll() is None:
+                with contextlib.suppress(Exception):
+                    session.call("DELETE", "", timeout=3)
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+
+
+@contextlib.contextmanager
+def fixture():
+    root = Path(__file__).parent / "fixture"
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(
+        SimpleHTTPRequestHandler, directory=root))
+    with server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+
+
+def local_app(s, base):
+    s.go(base + "/")
+    s.wait("document.body.dataset.ready === 'yes'")
+    s.type("#name", "Nautilus 42")
+    s.click("button")
+    s.wait("document.querySelector('output').textContent === 'Nautilus 42 / 42'")
+    assert s.js("return getComputedStyle(document.querySelector('form')).display") == "grid"
+    s.call("POST", "/refresh", {})
+    s.wait("document.querySelector('output').textContent === 'Nautilus 42 / 42'")
+    s.click("#details")
+    s.wait("location.pathname === '/details.html' && document.title === 'Details'")
+    s.call("POST", "/back", {})
+    s.wait("document.querySelector('output')?.textContent === 'Nautilus 42 / 42'")
+    print("PASS local form, CSS Grid, fetch, WebAssembly, ES module, worker, IndexedDB, refresh and Back", flush=True)
+
+
+def todomvc(s):
+    s.go("https://todomvc.com/examples/react/dist/")
+    s.wait("!!document.querySelector('.new-todo')")
+    s.type(".new-todo", "Exercise Nautilus" + ENTER)
+    s.wait("document.querySelector('.todo-list li label')?.textContent === 'Exercise Nautilus'")
+    s.double_click(".todo-list li label")
+    s.wait("!!document.querySelector('.todo-list li input:not([type=checkbox])')")
+    s.type(".todo-list li input:not([type=checkbox])", CTRL + "a" + RESET + "Edited in Nautilus" + ENTER)
+    s.wait("document.querySelector('.todo-list li label')?.textContent === 'Edited in Nautilus'")
+    s.click(".todo-list .toggle")
+    s.wait("document.querySelector('.todo-list .toggle').checked")
+    s.call("POST", "/refresh", {})
+    s.wait("document.querySelector('.todo-list .toggle')?.checked && document.querySelector('.todo-list label').textContent === 'Edited in Nautilus'")
+    s.click("a[href='#/completed']")
+    s.wait("location.hash === '#/completed' && document.querySelectorAll('.todo-list li').length === 1")
+    print("PASS public React TodoMVC: created, edited, completed, reloaded and filtered a task", flush=True)
+
+
+def wikipedia(s):
+    s.go("https://www.wikipedia.org/")
+    s.wait("!!document.querySelector('#searchInput')")
+    s.js("document.querySelector('#searchLanguage').value='en'")
+    s.type("#searchInput", "Nautilus" + ENTER)
+    s.wait("location.hostname.endsWith('wikipedia.org') && location.pathname.startsWith('/wiki/') && !!document.querySelector('#firstHeading')")
+    title = s.js("return document.querySelector('#firstHeading').textContent.trim()")
+    assert "nautilus" in title.lower(), title
+    link = "#mw-content-text p a[href^='/wiki/']:not([href*=':']), #mw-content-text p a[href^='./']:not([href*=':'])"
+    before = s.js("return location.href")
+    s.click(link)
+    s.wait("!!document.querySelector('#firstHeading')")
+    assert s.js("return location.href.split('#')[0]") != before.split("#")[0]
+    print(f"PASS public Wikipedia: searched for Nautilus, opened {title!r}, followed an article link", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--upstream", action="store_true", help="Run site probes on the unmodified upstream runtime")
+    parser.add_argument("--public-only", action="store_true")
+    options = parser.parse_args()
+    exe = options.binary.resolve()
+    failures = []
+    with fixture() as base:
+        args = ["--pref", "dom_indexeddb_enabled=true"] if options.upstream else []
+        with browser(exe, args) as s:
+            if not options.upstream:
+                s.wait("document.title === 'Наутилус' && !!document.querySelector('form[role=search]')")
+            for name, run in [("fixture", lambda: local_app(s, base)),
+                              ("TodoMVC", lambda: todomvc(s)), ("Wikipedia", lambda: wikipedia(s))]:
+                if options.public_only and name == "fixture":
+                    continue
+                try:
+                    run()
+                except Exception as exc:
+                    failures.append(f"{name}: {exc}")
+                    print("FAIL", failures[-1], flush=True)
+    if not options.upstream:
+        for mode, depth in [("eco", 1), ("balanced", 5), ("speed", 20)]:
+            with browser(exe, ["--mode", mode, "servo:config"]) as s:
+                actual = s.js("return navigator.servo.getIntPreference('session_history_max_length')")
+                assert actual == depth, (mode, actual)
+                print(f"PASS {mode}: engine reports BFCache depth {actual}", flush=True)
+    if failures:
+        raise SystemExit("\n".join(failures))
+
+
+if __name__ == "__main__":
+    main()
