@@ -89,7 +89,7 @@ index 09a71d3..4ed22d4 100644
              res.compile().unwrap();
          }
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
-index a8a5a48..aecc4f0 100644
+index a8a5a48..f18a401 100644
 --- a/ports/servoshell/desktop/gui.rs
 +++ b/ports/servoshell/desktop/gui.rs
 @@ -76,6 +76,8 @@ pub struct Gui {
@@ -110,7 +110,21 @@ index a8a5a48..aecc4f0 100644
              load_status: LoadStatus::Complete,
              status_text: None,
              tooltip: None,
-@@ -439,6 +443,7 @@ impl Gui {
+@@ -304,6 +308,13 @@ impl Gui {
+         self.webview_widget_focused = focused;
+     }
+ 
++    pub(crate) fn focus_location(&mut self) {
++        self.webview_widget_focused = false;
++        self.context.egui_ctx.memory_mut(|memory| {
++            memory.request_focus(Id::new("location_input"));
++        });
++    }
++
+     pub(crate) fn on_window_event(
+         &mut self,
+         winit_window: &Window,
+@@ -439,6 +450,7 @@ impl Gui {
  
          let winit_window = headed_window.winit_window();
          context.run(winit_window, |ctx| {
@@ -118,7 +132,7 @@ index a8a5a48..aecc4f0 100644
              load_pending_favicons(ctx, window, favicon_textures);
  
              // TODO: While in fullscreen add some way to mitigate the increased phishing risk
-@@ -510,6 +515,44 @@ impl Gui {
+@@ -510,6 +522,44 @@ impl Gui {
                                  ui.available_size(),
                                  egui::Layout::right_to_left(egui::Align::Center),
                                  |ui| {
@@ -163,7 +177,7 @@ index a8a5a48..aecc4f0 100644
                                      let mut experimental_preferences_enabled =
                                          state.experimental_preferences_enabled();
                                      let prefs_toggle = ui
-@@ -536,7 +579,7 @@ impl Gui {
+@@ -536,7 +586,7 @@ impl Gui {
                                          ui.available_size(),
                                          egui::TextEdit::singleline(location)
                                              .id(location_id)
@@ -172,8 +186,17 @@ index a8a5a48..aecc4f0 100644
                                      );
  
                                      if location_field.changed() {
+@@ -562,7 +612,7 @@ impl Gui {
+                                         // Select the whole input.
+                                         state.cursor.set_char_range(Some(CCursorRange::two(
+                                             CCursor::new(0),
+-                                            CCursor::new(location.len()),
++                                            CCursor::new(location.chars().count()),
+                                         )));
+                                         state.store(ui.ctx(), location_id);
+                                     }
 diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
-index 3365062..c5384b1 100644
+index 3365062..761a74e 100644
 --- a/ports/servoshell/desktop/headed_window.rs
 +++ b/ports/servoshell/desktop/headed_window.rs
 @@ -60,7 +60,7 @@ use crate::window::{
@@ -194,7 +217,22 @@ index 3365062..c5384b1 100644
              winit_window.set_window_icon(Some(load_icon(icon_bytes)));
          }
  
-@@ -929,6 +929,7 @@ impl PlatformWindow for HeadedWindow {
+@@ -419,8 +419,14 @@ impl HeadedWindow {
+             return false;
+         };
+ 
++        let focus_location = || {
++            self.gui.borrow_mut().focus_location();
++            self.winit_window.request_redraw();
++        };
+         let mut handled = true;
+         ShortcutMatcher::from_event(key_event.event.clone())
++            .shortcut(CMD_OR_CONTROL, 'L', focus_location)
++            .optional_shortcut(!cfg!(target_os = "macos"), Modifiers::ALT, 'D', focus_location)
+             .shortcut(CMD_OR_CONTROL, 'W', || {
+                 window.close_webview(active_webview.id());
+             })
+@@ -929,6 +935,7 @@ impl PlatformWindow for HeadedWindow {
                      .or_else(|| webview.url().map(|url| url.to_string()))
              })
              .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());
