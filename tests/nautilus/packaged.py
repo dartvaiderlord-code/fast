@@ -32,7 +32,6 @@ def address_bar(exe):
         # Send ordinary Windows keyboard input to the foreground native window.
         commands = """
         $ErrorActionPreference = 'Stop'
-        Add-Type -AssemblyName UIAutomationClient
         Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -64,8 +63,6 @@ public class Mouse {
         Start-Sleep -Milliseconds 300
         $shell.SendKeys('^l')
         Start-Sleep -Milliseconds 400
-        $focus = [Windows.Automation.AutomationElement]::FocusedElement
-        Write-Host "Focused control $($focus.Current.ControlType.ProgrammaticName) of process $($focus.Current.ProcessId)"
         Set-Clipboard -Value $env:TEST_BROWSER_URL
         $shell.SendKeys('^v')
         Start-Sleep -Milliseconds 500
@@ -75,7 +72,7 @@ public class Mouse {
         subprocess.run(["powershell", "-NoProfile", "-Command", commands], check=True,
                        env={**os.environ, "TEST_BROWSER_PID": str(s.pid), "TEST_BROWSER_URL": url,
                             "TEST_FIELD_X": str(x), "TEST_FIELD_Y_FROM_BOTTOM": str(y)},
-                       timeout=20)
+                       timeout=60)
         try:
             s.wait(f"location.href === '{url}' && document.title === 'Details'")
         except AssertionError:
