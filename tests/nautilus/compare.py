@@ -76,13 +76,79 @@ def trace(exe, label):
         return start, wiki
 
 
+def controls(exe):
+    """Use the real Windows pointer and the actual native UI, including the lab switch."""
+    def click(pid, x, y):
+        command = r"""
+        $ErrorActionPreference = 'Stop'
+        Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class Native {
+    public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref Point p);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+}
+'@
+        $p = Get-Process -Id $env:TEST_BROWSER_PID
+        $shell = New-Object -ComObject WScript.Shell
+        if (-not $shell.AppActivate([int]$env:TEST_BROWSER_PID)) { throw 'Cannot focus browser' }
+        $point = New-Object Native+Point
+        $point.X = [int]$env:TEST_X
+        $point.Y = [int]$env:TEST_Y
+        if (-not [Native]::ClientToScreen($p.MainWindowHandle,[ref]$point)) { throw 'Cannot locate control' }
+        [void][Native]::SetCursorPos($point.X,$point.Y)
+        Start-Sleep -Milliseconds 250
+        [Native]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        [Native]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+        """
+        subprocess.run(["powershell", "-NoProfile", "-Command", command], check=True, timeout=20,
+                       env={**os.environ, "TEST_BROWSER_PID": str(pid), "TEST_X": str(x), "TEST_Y": str(y)})
+        time.sleep(.65)
+
+    with browser(exe, ["--window-size=1024x740", "servo:config"], headless=False) as s:
+        pref = "navigator.servo.getBoolPreference('dom_sanitizer_enabled')"
+        assert s.js("return " + pref) is False
+        width, ratio = s.js("return [innerWidth,devicePixelRatio]")
+        def press(x, y):
+            click(s.pid, round(x * ratio), round(y * ratio))
+
+        press(width - 24, 61)
+        s.wait(pref)
+        press(width - 24, 61)
+        s.wait("!" + pref)
+        print("PASS native laboratory toggle enabled experimental APIs and switched them back off", flush=True)
+        press(123, 61)
+        s.wait("location.href === 'servo:newtab' && !!document.querySelector('#add')")
+        print("PASS native Home opened the editable start page", flush=True)
+        assert len(s.call("GET", "/window/handles")) == 1
+        press(238, 20)
+        assert len(s.call("GET", "/window/handles")) == 2, "new tab"
+        press(419, 20)
+        assert len(s.call("GET", "/window/handles")) == 1, "close tab"
+        print("PASS native + and close controls", flush=True)
+
+
 def steam(exe):
     with browser(exe, ["--window-size=1360x800"]) as s:
         s.go("https://store.steampowered.com/app/795420/The_Darkside_Detective_A_Fumble_in_the_Dark/")
         s.wait("document.title.includes('Darkside Detective') && document.querySelectorAll('.carousel__slide').length > 1", timeout=25)
         time.sleep(4)
         assert s.js("return !/not a valid selector|Error Reference: Store_|Something went wrong while displaying/.test(document.body.innerText)")
-        print("PASS Steam Darkside Detective game page rendered carousel without Store error", flush=True)
+        s.js("""
+            const next = document.querySelector('.carousel__next-button:not(:disabled)');
+            const slide = next.closest('.carousel').querySelector('.carousel__slide--visible');
+            slide.dataset.wasVisible = '1';
+            next.dataset.next = '1';
+            next.scrollIntoView({block: 'center'});
+        """)
+        time.sleep(1)
+        s.click('[data-next="1"]')
+        s.wait("document.querySelector('[data-was-visible]')?.classList.contains('carousel__slide--hidden')")
+        assert s.js("return !/not a valid selector|Error Reference: Store_/.test(document.body.innerText)")
+        print("PASS Steam Darkside Detective game page advanced recommendations without Store error", flush=True)
 
 
 if __name__ == "__main__":
@@ -95,3 +161,4 @@ if __name__ == "__main__":
     for name, a, b in zip(("home", "wiki"), old, current):
         print(f"MEMORY {name} change {(b/a-1)*100:+.1f}%", flush=True)
     steam(args.current.resolve())
+    controls(args.current.resolve())
