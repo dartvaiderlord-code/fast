@@ -4,6 +4,9 @@
   .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-menu,
   .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-search,
   .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-appearance,
+  .skin-vector .vector-icon.mw-ui-icon-wikimedia-bookmarkOutline,
+  .skin-vector .vector-icon.mw-ui-icon-wikimedia-bookmark,
+  .skin-vector .vector-icon.mw-ui-icon-wikimedia-verticalEllipsis,
   .skin-vector .vector-header .vector-icon.mw-ui-icon-wikimedia-ellipsis {
     background-color: transparent !important;
     background-repeat: no-repeat !important;
@@ -34,5 +37,27 @@
                       radial-gradient(circle closest-side,currentColor 83%,transparent 92%) !important;
     background-size: 24% 24% !important;
     background-position: left center, center, right center !important;
+  }
+  .skin-vector .vector-icon.mw-ui-icon-wikimedia-verticalEllipsis {
+    background-image: radial-gradient(circle closest-side,currentColor 83%,transparent 92%),
+                      radial-gradient(circle closest-side,currentColor 83%,transparent 92%),
+                      radial-gradient(circle closest-side,currentColor 83%,transparent 92%) !important;
+    background-size: 23% 23% !important;
+    background-position: center top, center, center bottom !important;
+  }
+  .skin-vector .vector-icon.mw-ui-icon-wikimedia-bookmarkOutline,
+  .skin-vector .vector-icon.mw-ui-icon-wikimedia-bookmark {
+    background-image: linear-gradient(currentColor,currentColor),
+                      linear-gradient(currentColor,currentColor),
+                      linear-gradient(currentColor,currentColor),
+                      linear-gradient(148deg,transparent 32%,currentColor 37%,currentColor 56%,transparent 61%),
+                      linear-gradient(32deg,transparent 32%,currentColor 37%,currentColor 56%,transparent 61%) !important;
+    background-size: 65% 2px, 2px 90%, 2px 90%, 35% 30%, 35% 30% !important;
+    background-position: center 5%, 15% 50%, 85% 50%, 24% 95%, 76% 95% !important;
+  }
+  .skin-vector .vector-icon.mw-ui-icon-wikimedia-bookmark {
+    background-color: currentColor !important;
+    background-clip: content-box !important;
+    padding: 2px 4px 6px !important;
   }
 }
