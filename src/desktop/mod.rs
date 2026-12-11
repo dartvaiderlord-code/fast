@@ -6,7 +6,7 @@ mod vector;
 mod web;
 
 use crate::{
-    browser::{allowed, Browser, EXPRESS},
+    browser::{allowed, Browser, Reply, BLANK, EXPRESS},
     storage::{Performance, Profile, Site, Startup},
 };
 use std::{
@@ -146,6 +146,8 @@ enum Event {
     Metadata(i32, u64),
     FullscreenChanged(i32, u64),
     NewTab(i32, u64, String),
+    Popup(i32, u64, String, web::Popup),
+    ClosePopup(i32, u64),
     ProcessFailed(i32, u64, bool),
     ThemeFailed(i32, u64, bool, String),
     Action(Action),
@@ -189,6 +191,8 @@ struct App {
     env_failed: bool,
     views: HashMap<i32, View>,
     failed: HashSet<i32>,
+    popup_requests: HashMap<i32, web::Popup>,
+    popup_openers: HashMap<i32, i32>,
     pending: Option<(i32, u64)>,
     background: VecDeque<i32>,
     pending_express_back: HashSet<i32>,
@@ -228,6 +232,8 @@ impl App {
             env_failed: false,
             views: HashMap::new(),
             failed: HashSet::new(),
+            popup_requests: HashMap::new(),
+            popup_openers: HashMap::new(),
             pending: None,
             background: VecDeque::new(),
             pending_express_back: HashSet::new(),
@@ -413,6 +419,7 @@ impl App {
         if self.visible == Some(id) {
             self.leave_fullscreen();
         }
+        self.forget_popup(id);
         self.views.remove(&id);
         if self.views.is_empty() {
             let _ = unsafe { KillTimer(Some(self.ui.window), MEMORY_TIMER) };
@@ -420,6 +427,32 @@ impl App {
         if self.visible == Some(id) {
             self.visible = None;
         }
+    }
+
+    fn forget_popup(&mut self, id: i32) {
+        self.popup_requests.remove(&id);
+        self.popup_openers.retain(|child, opener| {
+            if *opener == id {
+                self.popup_requests.remove(child);
+            }
+            *child != id && *opener != id
+        });
+    }
+
+    fn open_popup(&mut self, opener: i32, url: &str, request: web::Popup) {
+        let reply = self.browser.command("open_popup", 0, url);
+        if let Some(error) = reply.error {
+            self.status(&error);
+            return;
+        }
+        let id = self.browser.active;
+        self.popup_requests.insert(id, request);
+        self.popup_openers.insert(id, opener);
+        self.panel = None;
+        self.address_open = false;
+        self.changed();
+        self.refresh(true);
+        self.ensure_view();
     }
 
     fn use_view(&mut self, id: i32) {
@@ -450,7 +483,12 @@ impl App {
             let evict = self
                 .views
                 .iter()
-                .filter(|(id, view)| **id != active && !view.playing_audio())
+                .filter(|(id, view)| {
+                    **id != active
+                        && !self.popup_openers.contains_key(id)
+                        && !self.popup_openers.values().any(|opener| opener == *id)
+                        && !view.playing_audio()
+                })
                 .min_by_key(|(_, view)| view.used)
                 .map(|(id, _)| *id);
             let Some(id) = evict else { break };
@@ -474,6 +512,8 @@ impl App {
         let id = if foreground {
             self.trim(limit - 1);
             Some(active)
+        } else if let Some(id) = self.popup_requests.keys().next() {
+            Some(*id)
         } else if preload {
             self.background.pop_front()
         } else {
@@ -544,6 +584,7 @@ impl App {
             .map(|tab| tab.url.clone());
         // Selection or the memory policy may have changed during asynchronous creation.
         let wanted = id == self.browser.active
+            || self.popup_requests.contains_key(&id)
             || (self.profile.performance == Performance::Speed
                 && !self.low_memory()
                 && self.views.len() < self.resident_limit());
@@ -583,11 +624,19 @@ impl App {
                         view.show(false);
                     }
                 }
-                if self.views.contains_key(&id) {
+                if let Some(request) = self.popup_requests.remove(&id) {
+                    if let Err(error) = request.attach(&self.views[&id].web) {
+                        self.forget_popup(id);
+                        self.status(&format!("Не удалось открыть окно сайта: {error}"));
+                    } else if self.visible == Some(id) {
+                        let _ = self.views[&id].focus();
+                    }
+                } else {
                     self.navigate_view(id, &url);
                 }
             }
             Err(error) => {
+                self.forget_popup(id);
                 self.failed.insert(id);
                 if id == self.browser.active {
                     self.status(&format!(
@@ -669,6 +718,20 @@ impl App {
                     self.refresh_navigation();
                 }
             }
+            Event::Popup(id, generation, url, request)
+                if self.visible == Some(id) && self.valid_view(id, generation) =>
+            {
+                self.open_popup(id, &url, request);
+            }
+            Event::ClosePopup(id, generation) if self.valid_view(id, generation) => {
+                if let Some(&opener) = self.popup_openers.get(&id) {
+                    let was_active = self.browser.active == id;
+                    self.command("close", id, "");
+                    if was_active && self.browser.active != opener {
+                        self.command("select", opener, "");
+                    }
+                }
+            }
             Event::NewTab(id, generation, url)
                 if self.visible == Some(id) && self.valid_view(id, generation) =>
             {
@@ -686,6 +749,8 @@ impl App {
                     if let Some((id, _)) = self.pending.take() {
                         self.failed.insert(id);
                     }
+                    self.popup_requests.clear();
+                    self.popup_openers.clear();
                     self.leave_fullscreen();
                     let _ = unsafe { KillTimer(Some(self.ui.window), MEMORY_TIMER) };
                     self.views.clear();
@@ -713,7 +778,7 @@ impl App {
             return;
         };
         let Ok(url) = view.url() else { return };
-        if !allowed(&url) {
+        if url != BLANK && !allowed(&url) {
             return;
         }
         let Some(tab) = self.browser.tabs.iter().find(|tab| tab.id == id) else {
@@ -737,7 +802,7 @@ impl App {
             self.browser.update_tab(id, 1, &site.title);
         }
         let active = id == self.browser.active;
-        let visit_changed = active && record_visit && self.profile.visit(site);
+        let visit_changed = active && record_visit && url != BLANK && self.profile.visit(site);
         if url_changed || title_changed || visit_changed {
             self.changed();
         }
@@ -760,8 +825,8 @@ impl App {
     fn command(&mut self, command: &str, id: i32, value: &str) {
         let previous_id = self.browser.active;
         let from_express = self.browser.active_tab().url == EXPRESS;
-        let reply = self.browser.command(command, id, value);
-        if let Some(error) = reply.error {
+        let Reply { load, error, .. } = self.browser.command(command, id, value);
+        if let Some(error) = error {
             self.status(&error);
             return;
         }
@@ -784,7 +849,7 @@ impl App {
             self.ensure_view();
             return;
         }
-        if let Some(target) = reply.load.as_deref() {
+        if let Some(target) = load.as_deref() {
             self.failed.remove(&active);
             self.express_forward.remove(&active);
             if target == EXPRESS || (from_express && active == previous_id) {

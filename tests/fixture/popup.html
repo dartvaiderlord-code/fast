@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Rusty Popup Ready</title>
+<style>body { margin: 0 } button { width: 100vw; height: 100vh }</style>
+<button>Open a sign-in window</button>
+<script>
+  if (location.search === "?child") {
+    document.title = "Rusty Popup Child";
+    if (window.opener) {
+      window.opener.postMessage("ready", location.origin);
+      addEventListener("message", e => {
+        if (e.origin === location.origin && e.source === window.opener && e.data === "ack") close();
+      });
+    }
+  } else {
+    document.querySelector("button").onclick = () => {
+      const child = window.open("about:blank", "rusty_login", "popup,width=600,height=500");
+      if (!child) { document.title = "Popup missing"; return; }
+      addEventListener("message", e => {
+        if (e.origin === location.origin && e.source === child && e.data === "ready") {
+          document.title = "Rusty Popup Verified";
+          child.postMessage("ack", location.origin);
+        }
+      });
+      child.location.href = new URL("?child", location.href);
+    };
+  }
+</script>

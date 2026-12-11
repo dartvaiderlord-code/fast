@@ -1,5 +1,8 @@
 use super::{key_action, wide, Action, Event, Events};
-use crate::{adblock, browser::allowed};
+use crate::{
+    adblock,
+    browser::{allowed, BLANK},
+};
 use std::{cell::Cell, os::windows::ffi::OsStrExt, path::Path, rc::Rc};
 use url::Url;
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
@@ -96,6 +99,44 @@ impl SiteTheme {
     }
 }
 
+// A WebView2 new-window request blocks the opener until the deferral is completed.
+pub struct Popup {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+impl Popup {
+    fn requested(args: &ICoreWebView2NewWindowRequestedEventArgs, url: &str) -> Result<bool> {
+        if url == BLANK {
+            return Ok(true);
+        }
+        let name = args
+            .cast::<ICoreWebView2NewWindowRequestedEventArgs2>()
+            .and_then(|args| read_wide(|out| unsafe { args.Name(out) }))
+            .unwrap_or_default();
+        let features = unsafe { args.WindowFeatures()? };
+        let mut size = Default::default();
+        let mut position = Default::default();
+        unsafe {
+            features.HasSize(&mut size)?;
+            features.HasPosition(&mut position)?;
+        }
+        Ok(size.as_bool()
+            || position.as_bool()
+            || (!name.is_empty() && !name.eq_ignore_ascii_case("_blank")))
+    }
+
+    pub fn attach(self, web: &ICoreWebView2) -> Result<()> {
+        unsafe { self.args.SetNewWindow(web) }
+    }
+}
+
+impl Drop for Popup {
+    fn drop(&mut self) {
+        let _ = unsafe { self.deferral.Complete() };
+    }
+}
+
 pub struct View {
     controller: ICoreWebView2Controller,
     pub web: ICoreWebView2,
@@ -173,7 +214,7 @@ impl View {
                 &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let url = read_wide(|out| args.Uri(out))?;
-                    if !allowed(&url) {
+                    if url != BLANK && !allowed(&url) {
                         return args.SetCancel(true);
                     }
                     queue.post(Event::Started(id, generation));
@@ -232,10 +273,22 @@ impl View {
                     args.IsUserInitiated(&mut initiated)?;
                     if initiated.as_bool() {
                         let url = read_wide(|out| args.Uri(out))?;
-                        if allowed(&url) {
+                        if (url == BLANK || allowed(&url)) && Popup::requested(&args, &url)? {
+                            let deferral = args.GetDeferral()?;
+                            queue.post(Event::Popup(id, generation, url, Popup { args, deferral }));
+                        } else if allowed(&url) {
                             queue.post(Event::NewTab(id, generation, url));
                         }
                     }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let queue = events.clone();
+            self.web.add_WindowCloseRequested(
+                &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                    queue.post(Event::ClosePopup(id, generation));
                     Ok(())
                 })),
                 &mut token,

@@ -372,6 +372,14 @@ try {
         $before.Right -ne $restored.Right -or $before.Bottom -ne $restored.Bottom) {
         throw 'Escape failed to restore the address bar and original window bounds'
     }
+    Set-Address $window 'http://127.0.0.1:18542/popup.html'
+    Wait-Title $rusty 'Rusty Popup Ready'
+    Send-WindowMessage $window 0x0111 1027
+    [RustyTestWindow]::ClickPage($window)
+    Wait-Title $rusty 'Rusty Popup Verified'
+    if ([RustyTestWindow]::GetDlgItem($window, 301) -ne [IntPtr]::Zero) {
+        throw 'The site failed to close its popup'
+    }
     Set-Address $window 'http://127.0.0.1:18542/filter.html'
     Wait-Title $rusty 'Rusty ads blocked'
     Send-WindowMessage $window 0x0111 1034

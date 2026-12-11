@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 pub(crate) const HOME: &str = "https://www.google.com/";
 pub(crate) const EXPRESS: &str = "rowser://start";
+pub(crate) const BLANK: &str = "about:blank";
 fn tab_url(raw: &str) -> bool {
-    raw == EXPRESS || allowed(raw)
+    raw == EXPRESS || raw == BLANK || allowed(raw)
 }
 const MAX_TABS: usize = 50;
 // Bound persisted session size independently of resident renderer count.
@@ -86,9 +87,9 @@ pub(crate) struct Tab {
     pub title: String,
 }
 #[derive(Serialize)]
-pub(crate) struct Reply {
+pub(crate) struct Reply<'a> {
     pub active: i32,
-    pub tabs: Vec<Tab>,
+    pub tabs: &'a [Tab],
     pub load: Option<String>,
     pub error: Option<String>,
     pub allowed: bool,
@@ -96,8 +97,8 @@ pub(crate) struct Reply {
     pub max_tabs: usize,
 }
 #[derive(Serialize, Deserialize)]
-struct Session {
-    tabs: Vec<Tab>,
+struct Session<T> {
+    tabs: T,
     active: i32,
 }
 pub(crate) struct Browser {
@@ -135,7 +136,7 @@ impl Browser {
     }
     pub fn session(&self) -> String {
         serde_json::to_string(&Session {
-            tabs: self.tabs.clone(),
+            tabs: &self.tabs,
             active: self.active,
         })
         .expect("serializable session")
@@ -145,10 +146,10 @@ impl Browser {
         self.closed.is_some()
     }
 
-    fn reply(&self, load: Option<String>, error: Option<String>, permit: bool) -> Reply {
+    fn reply(&self, load: Option<String>, error: Option<String>, permit: bool) -> Reply<'_> {
         Reply {
             active: self.active,
-            tabs: self.tabs.clone(),
+            tabs: &self.tabs,
             load,
             error,
             allowed: permit,
@@ -176,7 +177,7 @@ impl Browser {
         if value.len() > MAX_SESSION_BYTES {
             return false;
         }
-        let Ok(session) = serde_json::from_str::<Session>(value) else {
+        let Ok(session) = serde_json::from_str::<Session<Vec<Tab>>>(value) else {
             return false;
         };
         if session.tabs.is_empty() || session.tabs.len() > MAX_TABS {
@@ -201,7 +202,7 @@ impl Browser {
     }
     // Page callbacks only mutate one field. No tab clone or JSON serialization.
     pub fn update_tab(&mut self, id: i32, kind: i32, value: &str) -> bool {
-        if kind == 0 && !allowed(value) {
+        if kind == 0 && value != BLANK && !allowed(value) {
             return false;
         }
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
@@ -224,7 +225,7 @@ impl Browser {
         }
         true
     }
-    pub fn command(&mut self, cmd: &str, id: i32, value: &str) -> Reply {
+    pub fn command(&mut self, cmd: &str, id: i32, value: &str) -> Reply<'_> {
         let mut load = None;
         match cmd {
             "reset" => {
@@ -248,7 +249,7 @@ impl Browser {
                 load = Some(EXPRESS.into());
             }
             "home_setting" => {
-                if !tab_url(value) {
+                if value != EXPRESS && !allowed(value) {
                     return self.reply(None, Some("Неверная стартовая страница".into()), false);
                 }
                 self.home = if value == EXPRESS {
@@ -264,7 +265,7 @@ impl Browser {
                 self.engine = id;
                 self.web_only = value == "web";
             }
-            "new" | "new_express" | "open_link" | "open_background" | "reopen" => {
+            "new" | "new_express" | "open_link" | "open_popup" | "open_background" | "reopen" => {
                 if self.tabs.len() >= MAX_TABS {
                     return self.reply(None, Some(format!("Не более {} вкладок", MAX_TABS)), false);
                 }
@@ -274,6 +275,7 @@ impl Browser {
                 let (url, title) = match cmd {
                     "new" => (self.home.clone(), Self::title_for(&self.home)),
                     "new_express" => (EXPRESS.into(), Self::title_for(EXPRESS)),
+                    "open_popup" if value == BLANK => (BLANK.into(), Self::title_for(BLANK)),
                     "reopen" => match self.closed.take() {
                         Some(tab) => (tab.url, tab.title),
                         None => {
