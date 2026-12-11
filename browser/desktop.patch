@@ -1,3 +1,62 @@
+diff --git a/components/script/dom/element/element.rs b/components/script/dom/element/element.rs
+index 7b5d850..d87de31 100644
+--- a/components/script/dom/element/element.rs
++++ b/components/script/dom/element/element.rs
+@@ -89,8 +89,8 @@ use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+ use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
+ use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
+ use crate::dom::bindings::codegen::Bindings::ElementBinding::{
+-    ElementMethods, FullscreenOptions, GetHTMLOptions, ScrollIntoViewContainer,
+-    ScrollLogicalPosition, ShadowRootInit,
++    CheckVisibilityOptions, ElementMethods, FullscreenOptions, GetHTMLOptions,
++    ScrollIntoViewContainer, ScrollLogicalPosition, ShadowRootInit,
+ };
+ use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNonNull;
+ use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
+@@ -3654,6 +3654,43 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
+         HTMLCollection::by_class_name(cx, &window, self.upcast(), classes)
+     }
+ 
++    /// <https://drafts.csswg.org/cssom-view/#dom-element-checkvisibility>
++    fn CheckVisibility(&self, cx: &mut JSContext, options: &CheckVisibilityOptions) -> bool {
++        use style::computed_values::visibility::T as Visibility;
++
++        let node = self.upcast::<Node>();
++        if !node.is_connected() {
++            return false;
++        }
++        // Flush style and box construction once, including changes since the last paint.
++        let Some(style) = self.style(cx) else {
++            return false;
++        };
++        if !self.has_css_layout_box() {
++            return false;
++        }
++        // CSS visibility is inherited but an ancestor's hidden value can be overridden.
++        if (options.visibilityProperty || options.checkVisibilityCSS) &&
++            style.get_inherited_box().visibility != Visibility::Visible
++        {
++            return false;
++        }
++        if options.opacityProperty || options.checkOpacity {
++            if style.get_effects().opacity == 0.0 {
++                return false;
++            }
++            for ancestor in node.ancestors_in_flat_tree_unrooted(cx.no_gc()) {
++                if let Some(element) = ancestor.downcast::<Element>() &&
++                    element.style_without_reflow().is_some_and(|s| s.get_effects().opacity == 0.0)
++                {
++                    return false;
++                }
++            }
++        }
++        // Servo 0.9 has no content-visibility skipping, including for auto.
++        true
++    }
++
+     /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
+     fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
+         let win = self.owner_window();
 diff --git a/components/script/dom/html/form_controls/htmlformelement.rs b/components/script/dom/html/form_controls/htmlformelement.rs
 index c329db9..a2a38ae 100644
 --- a/components/script/dom/html/form_controls/htmlformelement.rs
@@ -57,6 +116,46 @@ index c329db9..a2a38ae 100644
              // https://html.spec.whatwg.org/multipage/#submit-mutate-action
              ("http", FormMethod::Get) | ("https", FormMethod::Get) | ("data", FormMethod::Get) => {
                  load_data
+diff --git a/components/script_bindings/codegen/Bindings.conf b/components/script_bindings/codegen/Bindings.conf
+index 8c9c17a..b6654be 100644
+--- a/components/script_bindings/codegen/Bindings.conf
++++ b/components/script_bindings/codegen/Bindings.conf
+@@ -429,6 +429,7 @@ DOMInterfaces = {
+         'AttachShadow',
+         'Attributes',
+         'Before',
++        'CheckVisibility',
+         'Children',
+         'ClassList',
+         'ClientHeight',
+diff --git a/components/script_bindings/webidls/Element.webidl b/components/script_bindings/webidls/Element.webidl
+index f7a5ee3..0e44a9e 100644
+--- a/components/script_bindings/webidls/Element.webidl
++++ b/components/script_bindings/webidls/Element.webidl
+@@ -100,6 +100,7 @@ dictionary ShadowRootInit {
+ 
+ // http://dev.w3.org/csswg/cssom-view/#extensions-to-the-element-interface
+ partial interface Element {
++  boolean checkVisibility(optional CheckVisibilityOptions options = {});
+   DOMRectList getClientRects();
+   [NewObject]
+   DOMRect getBoundingClientRect();
+@@ -139,6 +140,15 @@ dictionary GetHTMLOptions {
+   sequence<ShadowRoot> shadowRoots = [];
+ };
+ 
++// https://drafts.csswg.org/cssom-view/#dictdef-checkvisibilityoptions
++dictionary CheckVisibilityOptions {
++  boolean checkOpacity = false;
++  boolean checkVisibilityCSS = false;
++  boolean contentVisibilityAuto = false;
++  boolean opacityProperty = false;
++  boolean visibilityProperty = false;
++};
++
+ // https://drafts.csswg.org/cssom-view/#dictdef-scrollintoviewoptions
+ dictionary ScrollIntoViewOptions : ScrollOptions {
+   ScrollLogicalPosition block = "start";
 diff --git a/ports/servoshell/Cargo.toml b/ports/servoshell/Cargo.toml
 index a534ce0..a940b68 100644
 --- a/ports/servoshell/Cargo.toml

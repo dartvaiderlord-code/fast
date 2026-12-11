@@ -144,6 +144,59 @@ def local_app(s, base):
     print("PASS local form, popover, modal dialog, CSS Grid, fetch, WebAssembly, ES module, worker, IndexedDB, refresh and Back", flush=True)
 
 
+def visibility(s, base):
+    s.go(base + "/details.html")
+    checks = s.js("""
+        const parent = document.createElement('div');
+        const child = document.createElement('div');
+        parent.append(child);
+        const result = {detached: !child.checkVisibility()};
+        document.body.append(parent);
+        result.emptyBox = child.checkVisibility();
+        parent.style.display = 'none';
+        result.hiddenTree = !child.checkVisibility();
+        parent.style.display = 'contents';
+        result.contents = !parent.checkVisibility() && child.checkVisibility();
+        parent.style.display = 'block';
+        parent.style.opacity = '0';
+        result.opacity = child.checkVisibility() && !child.checkVisibility({opacityProperty:true})
+                         && !child.checkVisibility({checkOpacity:true});
+        parent.style.opacity = '1';
+        parent.style.visibility = 'hidden';
+        result.hidden = child.checkVisibility() && !child.checkVisibility({visibilityProperty:true})
+                        && !child.checkVisibility({checkVisibilityCSS:true});
+        child.style.visibility = 'visible';
+        result.override = child.checkVisibility({visibilityProperty:true});
+        return result;
+    """)
+    assert all(checks.values()), checks
+    print("PASS checkVisibility on live CSS changes, inherited styles, hidden and detached elements", flush=True)
+
+
+def github_repository(s):
+    s.go("https://github.com/dartvaiderlord-code/fast/tree/feature/nautilus")
+    for path in ("/tree/feature/nautilus/browser", "/blob/feature/nautilus/browser/desktop.patch"):
+        selector = f'a[href$="{path}"]'
+        s.wait(f"!!document.querySelector({json.dumps(selector)})")
+        # GitHub renders separate desktop and narrow-screen links with identical URLs.
+        s.js("""
+            document.querySelector('a[data-nautilus-click]')?.removeAttribute('data-nautilus-click');
+            const link = [...document.querySelectorAll(arguments[0])].find(a => a.getClientRects().length);
+            link.scrollIntoView({block:'center'});
+            link.setAttribute('data-nautilus-click', 'true');
+        """, selector)
+        s.wait("""(() => {
+            const link = document.querySelector('a[data-nautilus-click]');
+            if (!link) return false;
+            const r = link.getBoundingClientRect();
+            return link.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
+        })()""")
+        s.click("a[data-nautilus-click]")
+        s.wait(f"location.pathname.endsWith({json.dumps(path)})")
+    s.wait("document.body.innerText.includes('FormMethod::Dialog')")
+    print("PASS GitHub repository folder, file navigation and source code display", flush=True)
+
+
 def todomvc(s, url, persist):
     s.go(url)
     s.wait("!!document.querySelector('.new-todo')")
@@ -204,10 +257,12 @@ def main():
             if not options.upstream:
                 s.wait("document.title === 'Наутилус' && !!document.querySelector('form[role=search]')")
             for name, run in [("fixture", lambda: local_app(s, base)),
+                              ("visibility", lambda: visibility(s, base)),
                               ("React", lambda: todomvc(s, "https://todomvc.com/examples/react/dist/", False)),
                               ("TodoMVC persistence", lambda: todomvc(s, "https://demo.playwright.dev/todomvc/", True)),
+                              ("GitHub", lambda: github_repository(s)),
                               ("Wikipedia", lambda: wikipedia(s))]:
-                if options.public_only and name == "fixture":
+                if options.public_only and name in ("fixture", "visibility"):
                     continue
                 try:
                     run()
