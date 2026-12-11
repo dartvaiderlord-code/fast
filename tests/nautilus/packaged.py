@@ -22,21 +22,31 @@ def address_bar(exe):
         # Send ordinary Windows keyboard input to the foreground native window.
         commands = """
         $ErrorActionPreference = 'Stop'
-        Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -AssemblyName UIAutomationClient
         $shell = New-Object -ComObject WScript.Shell
+        $p = Get-Process -Id $env:TEST_BROWSER_PID
+        Write-Host "Window title $($p.MainWindowTitle), handle $($p.MainWindowHandle)"
         if (-not $shell.AppActivate([int]$env:TEST_BROWSER_PID)) { throw 'Cannot focus browser window' }
-        Start-Sleep -Milliseconds 350
-        [Windows.Forms.SendKeys]::SendWait('^l')
-        Start-Sleep -Milliseconds 200
-        [Windows.Forms.SendKeys]::SendWait($env:TEST_BROWSER_URL)
-        [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        Start-Sleep -Milliseconds 500
+        $shell.SendKeys('^l')
+        Start-Sleep -Milliseconds 400
+        $focus = [Windows.Automation.AutomationElement]::FocusedElement
+        Write-Host "Focused control $($focus.Current.ControlType.ProgrammaticName) of process $($focus.Current.ProcessId)"
+        Set-Clipboard -Value $env:TEST_BROWSER_URL
+        $shell.SendKeys('^v')
+        Start-Sleep -Milliseconds 500
+        $shell.SendKeys('{ENTER}')
         """
         url = base + "/details.html"
         subprocess.run(["powershell", "-NoProfile", "-Command", commands], check=True,
                        env={**os.environ, "TEST_BROWSER_PID": str(s.pid), "TEST_BROWSER_URL": url},
                        timeout=20)
-        s.wait(f"location.href === '{url}' && document.title === 'Details'")
-        print("PASS Ctrl+L, typing the URL and Enter navigated in the native window", flush=True)
+        try:
+            s.wait(f"location.href === '{url}' && document.title === 'Details'")
+        except AssertionError:
+            print("Page input after keyboard navigation", s.js("return [document.title,document.activeElement?.id,document.querySelector('#q')?.value]"), flush=True)
+            raise
+        print("PASS Ctrl+L, pasting the URL and Enter navigated in the native window", flush=True)
 
 
 if __name__ == "__main__":
