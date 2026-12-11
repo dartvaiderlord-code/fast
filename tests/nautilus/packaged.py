@@ -25,6 +25,8 @@ def address_bar(exe):
         x, y = s.js("""
             const field = document.querySelector('#name');
             field.oninput = () => sessionStorage.setItem('typed', field.value);
+            window.testKeys = [];
+            field.onkeydown = e => window.testKeys.push([e.key, e.code, e.ctrlKey]);
             const rect = field.getBoundingClientRect();
             return [Math.round((rect.x + rect.width / 2) * devicePixelRatio),
                     Math.round((innerHeight - rect.y - rect.height / 2) * devicePixelRatio)];
@@ -42,6 +44,14 @@ public class Mouse {
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref Point p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+  public static void CtrlL() {
+    keybd_event(0x11, 0x1d, 0, UIntPtr.Zero);
+    System.Threading.Thread.Sleep(120);
+    keybd_event(0x4c, 0x26, 0, UIntPtr.Zero);
+    keybd_event(0x4c, 0x26, 2, UIntPtr.Zero);
+    keybd_event(0x11, 0x1d, 2, UIntPtr.Zero);
+  }
 }
 '@
         $shell = New-Object -ComObject WScript.Shell
@@ -61,7 +71,7 @@ public class Mouse {
         Start-Sleep -Milliseconds 200
         $shell.SendKeys('probe')
         Start-Sleep -Milliseconds 300
-        $shell.SendKeys('^l')
+        [Mouse]::CtrlL()
         Start-Sleep -Milliseconds 400
         Set-Clipboard -Value $env:TEST_BROWSER_URL
         $shell.SendKeys('^v')
@@ -76,7 +86,7 @@ public class Mouse {
         try:
             s.wait(f"location.href === '{url}' && document.title === 'Details'")
         except AssertionError:
-            page_input = s.js("return [document.title,document.activeElement?.id,sessionStorage.getItem('typed')]")
+            page_input = s.js("return [document.title,document.activeElement?.id,sessionStorage.getItem('typed'),window.testKeys]")
             print("Page input after keyboard navigation", ascii(page_input), flush=True)
             raise
         assert s.js("return sessionStorage.getItem('typed')") == "probe", "Page field did not receive keyboard input"
