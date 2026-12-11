@@ -25,7 +25,7 @@ def address_bar(exe):
         Add-Type -AssemblyName UIAutomationClient
         $shell = New-Object -ComObject WScript.Shell
         $p = Get-Process -Id $env:TEST_BROWSER_PID
-        Write-Host "Window title $($p.MainWindowTitle), handle $($p.MainWindowHandle)"
+        Write-Host "Window title $($p.MainWindowTitle), process $($p.Id), handle $($p.MainWindowHandle)"
         if (-not $shell.AppActivate([int]$env:TEST_BROWSER_PID)) { throw 'Cannot focus browser window' }
         Start-Sleep -Milliseconds 500
         $shell.SendKeys('^l')
@@ -44,7 +44,8 @@ def address_bar(exe):
         try:
             s.wait(f"location.href === '{url}' && document.title === 'Details'")
         except AssertionError:
-            print("Page input after keyboard navigation", s.js("return [document.title,document.activeElement?.id,document.querySelector('#q')?.value]"), flush=True)
+            page_input = s.js("return [document.title,document.activeElement?.id,document.querySelector('#q')?.value]")
+            print("Page input after keyboard navigation", ascii(page_input), flush=True)
             raise
         print("PASS Ctrl+L, pasting the URL and Enter navigated in the native window", flush=True)
 
