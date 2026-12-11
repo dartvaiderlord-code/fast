@@ -4,6 +4,10 @@ on:
     branches: [feature/nautilus]
   workflow_dispatch:
     inputs:
+      compare_rusty:
+        description: Compare private working sets with the pinned Rusty 0.4.0 CI artifact (while available)
+        type: boolean
+        default: false
       package_run:
         description: Existing Nautilus build run to check on a clean Windows machine
         type: string
@@ -132,3 +136,18 @@ jobs:
           name: Nautilus-ui
           path: screens/*.png
           if-no-files-found: ignore
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() && inputs.compare_rusty }}
+        with:
+          name: rusty-windows-x64
+          github-token: ${{ github.token }}
+          run-id: 48722966751
+          path: rusty-build
+      - name: Compare Windows private working sets on Russian Wikipedia
+        if: ${{ !cancelled() && inputs.compare_rusty }}
+        shell: pwsh
+        run: |
+          $rusty = 'rusty-build/Rusty-0.4.0-windows-x64.zip'
+          if ((Get-FileHash $rusty).Hash -ne '42f68487154648412b7965ad1947c9326e7161e0eed31b7ccd5d6780208d8924') { throw 'Unexpected Rusty checksum' }
+          Expand-Archive $rusty -DestinationPath rusty
+          ./tests/nautilus/windows-memory.ps1 -Rusty ./rusty/Rusty.exe -Previous ./previous/Nautilus.exe -Current ./package/Nautilus.exe
