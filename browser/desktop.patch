@@ -1,3 +1,20 @@
+diff --git a/components/webdriver_server/lib.rs b/components/webdriver_server/lib.rs
+index 4e5465c..47ef2bc 100644
+--- a/components/webdriver_server/lib.rs
++++ b/components/webdriver_server/lib.rs
+@@ -847,9 +847,9 @@ impl Handler {
+             WebDriverLoadStatus::Blocked => Ok(WebDriverResponse::Void),
+             // The load was aborted before it could finish.
+             WebDriverLoadStatus::NavigationStop => Ok(WebDriverResponse::Void),
+-            WebDriverLoadStatus::Complete => {
+-                unreachable!("Unexpected load status received")
+-            },
++            // A fast or superseding navigation can already have completed by the
++            // time the dispatcher receives its first load notification.
++            WebDriverLoadStatus::Complete => Ok(WebDriverResponse::Void),
+         }
+     }
+ 
 diff --git a/ports/servoshell/Cargo.toml b/ports/servoshell/Cargo.toml
 index f5a6577..52ffbf0 100644
 --- a/ports/servoshell/Cargo.toml
@@ -16,27 +33,42 @@ index f5a6577..52ffbf0 100644
  
  [features]
  # Don't add new features to `default` directly. Add to `default_base` instead.
+diff --git a/ports/servoshell/build.rs b/ports/servoshell/build.rs
+index 06ab84a..b293520 100644
+--- a/ports/servoshell/build.rs
++++ b/ports/servoshell/build.rs
+@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn Error>> {
+         #[cfg(windows)]
+         {
+             let mut res = winresource::WindowsResource::new();
+-            res.set_icon("../../resources/servo.ico");
++            res.set_icon("../../resources/nautilus.ico");
+             res.set_manifest_file("platform/windows/servoshell.exe.manifest");
+             res.compile().unwrap();
+         }
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
-index 84f78c9..4cf7a76 100644
+index 84f78c9..e349bd8 100644
 --- a/ports/servoshell/desktop/gui.rs
 +++ b/ports/servoshell/desktop/gui.rs
-@@ -68,6 +68,7 @@ pub struct Gui {
+@@ -68,6 +68,8 @@ pub struct Gui {
      toolbar_height: Length<f32, DeviceIndependentPixel>,
  
      location: String,
 +    mode_error: Option<String>,
++    bookmark_error: Option<String>,
  
      /// Whether the location has been edited by the user without clicking Go.
      location_dirty: bool,
-@@ -256,6 +257,7 @@ impl Gui {
+@@ -256,6 +258,8 @@ impl Gui {
              toolbar_height: Default::default(),
              location: initial_url.to_string(),
              location_dirty: false,
 +            mode_error: None,
++            bookmark_error: None,
              load_status: LoadStatus::Complete,
              status_text: None,
              can_go_back: false,
-@@ -414,6 +416,7 @@ impl Gui {
+@@ -414,6 +418,7 @@ impl Gui {
  
          let winit_window = headed_window.winit_window();
          context.run(winit_window, |ctx| {
@@ -44,10 +76,36 @@ index 84f78c9..4cf7a76 100644
              load_pending_favicons(ctx, window, favicon_textures);
  
              // TODO: While in fullscreen add some way to mitigate the increased phishing risk
-@@ -485,6 +488,18 @@ impl Gui {
+@@ -485,6 +490,44 @@ impl Gui {
                                  ui.available_size(),
                                  egui::Layout::right_to_left(egui::Align::Center),
                                  |ui| {
++                                    ui.menu_button("Закладки", |ui| {
++                                        let mut library = state.bookmarks.borrow_mut();
++                                        let bookmarks = match library.as_mut() {
++                                            Ok(bookmarks) => bookmarks,
++                                            Err(error) => { ui.label(error.to_string()); return; }
++                                        };
++                                        if let Some(view) = window.active_webview()
++                                            && let Some(url) = view.url().filter(|u| matches!(u.scheme(), "http" | "https"))
++                                        {
++                                            let saved = bookmarks.entries().iter().any(|(_, href)| href == url.as_str());
++                                            if ui.button(if saved { "Удалить текущую" } else { "Добавить текущую" }).clicked() {
++                                                let title = view.page_title().unwrap_or_else(|| url.to_string());
++                                                self.bookmark_error = bookmarks.toggle(&title, &url).err().map(|e| e.to_string());
++                                            }
++                                        }
++                                        if let Some(error) = &self.bookmark_error { ui.label(error); }
++                                        if bookmarks.entries().is_empty() { ui.label("Закладок пока нет"); }
++                                        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
++                                            for (title, href) in bookmarks.entries() {
++                                                if ui.button(truncate_with_ellipsis(title, 42)).on_hover_text(href).clicked() {
++                                                    window.queue_user_interface_command(UserInterfaceCommand::Go(href.clone()));
++                                                    ui.close();
++                                                }
++                                            }
++                                        });
++                                    });
 +                                    let memory = &state.servoshell_preferences.memory;
 +                                    ui.menu_button(memory.active.label(), |ui| {
 +                                        ui.label("Режим при следующем запуске");
@@ -63,7 +121,7 @@ index 84f78c9..4cf7a76 100644
                                      let mut experimental_preferences_enabled =
                                          state.experimental_preferences_enabled();
                                      let prefs_toggle = ui
-@@ -511,7 +526,7 @@ impl Gui {
+@@ -511,7 +554,7 @@ impl Gui {
                                          ui.available_size(),
                                          egui::TextEdit::singleline(location)
                                              .id(location_id)
@@ -73,7 +131,7 @@ index 84f78c9..4cf7a76 100644
  
                                      if location_field.changed() {
 diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
-index 7572dfb..7c2ede0 100644
+index 7572dfb..caf37bb 100644
 --- a/ports/servoshell/desktop/headed_window.rs
 +++ b/ports/servoshell/desktop/headed_window.rs
 @@ -57,7 +57,7 @@ use crate::window::{
@@ -85,6 +143,15 @@ index 7572dfb..7c2ede0 100644
  
  pub struct HeadedWindow {
      /// The [`EventLoopProxy`] for this [`HeadedWindow`].
+@@ -139,7 +139,7 @@ impl HeadedWindow {
+ 
+         #[cfg(any(target_os = "linux", target_os = "windows"))]
+         {
+-            let icon_bytes = include_bytes!("../../../resources/servo_64.png");
++            let icon_bytes = include_bytes!("../../../resources/resource_protocol/nautilus.png");
+             winit_window.set_window_icon(Some(load_icon(icon_bytes)));
+         }
+ 
 @@ -845,6 +845,7 @@ impl PlatformWindow for HeadedWindow {
                      .or_else(|| webview.url().map(|url| url.to_string()))
              })
@@ -94,34 +161,50 @@ index 7572dfb..7c2ede0 100644
              self.winit_window.set_title(&title);
              *self.last_title.borrow_mut() = title;
 diff --git a/ports/servoshell/lib.rs b/ports/servoshell/lib.rs
-index 399e0c4..72f4300 100644
+index 399e0c4..9742ee9 100644
 --- a/ports/servoshell/lib.rs
 +++ b/ports/servoshell/lib.rs
-@@ -17,6 +17,7 @@ pub(crate) mod desktop;
+@@ -17,6 +17,8 @@ pub(crate) mod desktop;
  mod egl;
  #[cfg(not(any(target_os = "android", target_env = "ohos")))]
  mod panic_hook;
++mod bookmarks;
 +mod nautilus;
  mod parser;
  mod prefs;
  #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+diff --git a/ports/servoshell/platform/windows/servoshell.exe.manifest b/ports/servoshell/platform/windows/servoshell.exe.manifest
+index 43a691c..7aadbdb 100644
+--- a/ports/servoshell/platform/windows/servoshell.exe.manifest
++++ b/ports/servoshell/platform/windows/servoshell.exe.manifest
+@@ -3,7 +3,7 @@
+           manifestVersion="1.0"
+           xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+   <assemblyIdentity type="win32"
+-                    name="servo.ServoShell"
++                    name="Nautilus.Browser"
+                     version="0.8.0.0"/>
+ 
+   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
 diff --git a/ports/servoshell/prefs.rs b/ports/servoshell/prefs.rs
-index 236106c..2812eef 100644
+index 236106c..181951a 100644
 --- a/ports/servoshell/prefs.rs
 +++ b/ports/servoshell/prefs.rs
-@@ -55,6 +55,7 @@ pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
+@@ -55,6 +55,8 @@ pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
  #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
  #[derive(Clone)]
  pub(crate) struct ServoShellPreferences {
 +    pub(crate) memory: crate::nautilus::ModeSettings,
++    pub(crate) profile_dir: Option<PathBuf>,
      /// A URL to load when starting servoshell.
      pub url: Option<String>,
      /// An override value for the device pixel ratio.
-@@ -113,10 +114,11 @@ pub(crate) struct ServoShellPreferences {
+@@ -113,10 +115,12 @@ pub(crate) struct ServoShellPreferences {
  impl Default for ServoShellPreferences {
      fn default() -> Self {
          Self {
 +            memory: Default::default(),
++            profile_dir: None,
              clean_shutdown: false,
              device_pixel_ratio_override: None,
              headless: false,
@@ -130,7 +213,7 @@ index 236106c..2812eef 100644
              initial_window_size: Size2D::new(1024, 740),
              no_native_titlebar: true,
              screen_size_override: None,
-@@ -148,7 +150,7 @@ impl Default for ServoShellPreferences {
+@@ -148,7 +152,7 @@ impl Default for ServoShellPreferences {
  ))]
  pub fn default_config_dir() -> Option<PathBuf> {
      let mut config_dir = ::dirs::config_dir().unwrap();
@@ -139,7 +222,7 @@ index 236106c..2812eef 100644
      config_dir.push("default");
      Some(config_dir)
  }
-@@ -166,14 +168,14 @@ pub fn default_config_dir() -> Option<PathBuf> {
+@@ -166,14 +170,14 @@ pub fn default_config_dir() -> Option<PathBuf> {
      // FIXME: use `config_dir()` ($HOME/Library/Preferences)
      // instead of `data_dir()` ($HOME/Library/Application Support) ?
      let mut config_dir = ::dirs::data_dir().unwrap();
@@ -156,7 +239,7 @@ index 236106c..2812eef 100644
      Some(config_dir)
  }
  
-@@ -380,6 +382,10 @@ fn map_debug_options(arg: String) -> Vec<String> {
+@@ -380,6 +384,10 @@ fn map_debug_options(arg: String) -> Vec<String> {
  #[bpaf(options, version(VERSION), usage("servoshell [OPTIONS] URL"))]
  // Newlines in comments are intentional to have the right formatting for the help message.
  struct CmdArgs {
@@ -167,7 +250,7 @@ index 236106c..2812eef 100644
      /// Background Hang Monitor enabled.
      #[bpaf(short('B'), long("bhm"))]
      background_hang_monitor: bool,
-@@ -583,7 +589,7 @@ struct CmdArgs {
+@@ -583,7 +591,7 @@ struct CmdArgs {
      zealous_gc: bool,
  
      /// The url we should load.
@@ -176,7 +259,7 @@ index 236106c..2812eef 100644
      url: String,
  }
  
-@@ -696,6 +702,12 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
+@@ -696,6 +704,12 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
  
      let mut preferences = get_preferences(&cmd_args.prefs_file, &config_dir);
  
@@ -189,11 +272,32 @@ index 236106c..2812eef 100644
      update_preferences_from_command_line_arguments(&mut preferences, &cmd_args);
  
      // FIXME: enable JIT compilation on 32-bit Android after the startup crash issue (#31134) is fixed.
-@@ -719,6 +731,7 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
+@@ -719,6 +733,8 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
      }
  
      let servoshell_preferences = ServoShellPreferences {
 +        memory,
++        profile_dir: config_dir.clone(),
          url: Some(cmd_args.url),
          no_native_titlebar: cmd_args.no_native_titlebar,
          device_pixel_ratio_override: cmd_args.device_pixel_ratio,
+diff --git a/ports/servoshell/running_app_state.rs b/ports/servoshell/running_app_state.rs
+index 6ea85ea..61aa6ca 100644
+--- a/ports/servoshell/running_app_state.rs
++++ b/ports/servoshell/running_app_state.rs
+@@ -211,6 +211,7 @@ pub(crate) struct RunningAppState {
+     pub(crate) webdriver_receiver: Option<Receiver<WebDriverCommandMsg>>,
+ 
+     /// servoshell specific preferences created during startup of the application.
++    pub(crate) bookmarks: RefCell<std::io::Result<crate::bookmarks::Bookmarks>>,
+     pub(crate) servoshell_preferences: ServoShellPreferences,
+ 
+     /// A handle to the Servo instance.
+@@ -290,6 +291,7 @@ impl RunningAppState {
+             webdriver_embedder_controls: Default::default(),
+             pending_webdriver_events: Default::default(),
+             webdriver_receiver,
++            bookmarks: RefCell::new(crate::bookmarks::Bookmarks::load(servoshell_preferences.profile_dir.as_deref())),
+             servoshell_preferences,
+             servo,
+             achieved_stable_image: Default::default(),

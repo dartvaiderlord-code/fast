@@ -62,5 +62,7 @@ jobs:
           path: |
             Nautilus-windows-x64.zip
             SHA256SUMS.txt
+      - name: Measure engine memory modes
+        run: python tests/nautilus/memory.py dist/Nautilus.exe
       - name: Exercise browser and sites
         run: python tests/nautilus/web.py dist/Nautilus.exe

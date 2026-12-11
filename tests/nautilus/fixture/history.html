@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>History workload</title>
+<a id="next">Next page</a>
+<script>
+  const id = Number(location.search.slice(1) || 0);
+  const visits = "visits-" + id;
+  sessionStorage.setItem(visits, Number(sessionStorage.getItem(visits)) + 1);
+  window.retained = new Uint8Array(8 * 1024 * 1024).fill(id + 1);
+  document.getElementById("next").href = "?" + (id + 1);
+  document.title = "Page " + id;
+</script>

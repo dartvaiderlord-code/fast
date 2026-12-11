@@ -32,11 +32,19 @@ impl Mode {
     pub(crate) const ALL: [Self; 3] = [Self::Eco, Self::Balanced, Self::Speed];
 
     fn key(self) -> &'static str {
-        match self { Self::Eco => "eco", Self::Balanced => "balanced", Self::Speed => "speed" }
+        match self {
+            Self::Eco => "eco",
+            Self::Balanced => "balanced",
+            Self::Speed => "speed",
+        }
     }
 
     pub(crate) fn label(self) -> &'static str {
-        match self { Self::Eco => "Экономия", Self::Balanced => "Баланс", Self::Speed => "Скорость" }
+        match self {
+            Self::Eco => "Экономия",
+            Self::Balanced => "Баланс",
+            Self::Speed => "Скорость",
+        }
     }
 
     pub(crate) fn apply(self, prefs: &mut Preferences) {
@@ -67,20 +75,34 @@ pub(crate) struct ModeSettings {
 impl ModeSettings {
     pub(crate) fn load(dir: Option<&Path>, override_mode: Option<Mode>) -> Self {
         let path = dir.map(|dir| dir.join("nautilus-mode"));
-        let saved = path.as_ref().and_then(|path| fs::read_to_string(path).ok())
-            .and_then(|text| text.parse().ok()).unwrap_or_default();
-        Self { active: override_mode.unwrap_or(saved), next: Cell::new(saved), path }
+        let saved = path
+            .as_ref()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|text| text.parse().ok())
+            .unwrap_or_default();
+        Self {
+            active: override_mode.unwrap_or(saved),
+            next: Cell::new(saved),
+            path,
+        }
     }
 
     pub(crate) fn save(&self, mode: Mode) -> io::Result<()> {
-        let path = self.path.as_ref().ok_or_else(|| io::Error::other("Профиль недоступен"))?;
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(mode.key().as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)?;
+        let path = self
+            .path
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Профиль недоступен"))?;
+        write_profile_file(path, mode.key().as_bytes())?;
         self.next.set(mode);
         Ok(())
     }
+}
+
+pub(crate) fn write_profile_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temp, path)
 }

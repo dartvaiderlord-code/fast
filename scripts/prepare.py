@@ -27,9 +27,19 @@ patch = ROOT / "browser/desktop.patch"
 # cannot change patch context. --index also rejects unrelated worktree edits.
 data = patch.read_bytes().replace(b"\r\n", b"\n")
 cmd = ["git", "-C", str(ENGINE), "apply", "--index", "--whitespace=nowarn"]
-applied = subprocess.run(cmd + ["--reverse", "--check"], input=data, capture_output=True)
-if applied.returncode:
-    subprocess.run(cmd, input=data, check=True)
+stamp = Path(git("rev-parse", "--path-format=absolute", "--git-path", "nautilus-applied.patch"))
+previous = stamp.read_bytes() if stamp.is_file() else None
+already_applied = subprocess.run(cmd + ["--reverse", "--check"], input=data, capture_output=True)
+if already_applied.returncode:
+    if previous and previous != data:
+        subprocess.run(cmd + ["--reverse"], input=previous, check=True)
+    try:
+        subprocess.run(cmd, input=data, check=True)
+    except subprocess.CalledProcessError:
+        if previous and previous != data:
+            subprocess.run(cmd, input=previous, check=True)
+        raise
+stamp.write_bytes(data)
 for path in (ROOT / "browser/files").rglob("*"):
     if path.is_file():
         dest = ENGINE / path.relative_to(ROOT / "browser/files")

@@ -91,6 +91,7 @@ def browser(exe, args):
             assert info["capabilities"]["browserName"] == "servo", info
             session.id = "/session/" + info["sessionId"]
             session.call("POST", "/timeouts", {"pageLoad": 25000, "script": 15000})
+            session.pid = proc.pid
             yield session
         finally:
             if session.id and proc.poll() is None:
@@ -163,11 +164,16 @@ def wikipedia(s):
     s.wait("location.hostname.endsWith('wikipedia.org') && location.pathname.startsWith('/wiki/') && !!document.querySelector('#firstHeading')")
     title = s.js("return document.querySelector('#firstHeading').textContent.trim()")
     assert "nautilus" in title.lower(), title
-    link = "#mw-content-text p a[href$='/Cephalopod'], #mw-content-text p a[title='Cephalopod']"
+    link = "#mw-content-text a[href$='/Nautilus_(disambiguation)']"
+    # Place the article link clear of Wikipedia's sticky toolbar before clicking.
+    s.js("document.querySelector(arguments[0]).scrollIntoView({block:'center'})", link)
+    s.wait("(() => {const a=document.querySelector(" + json.dumps(link) +
+           "); if(!a)return false; const r=a.getClientRects()[0]; if(!r)return false; "
+           "return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()")
     target = s.js("return document.querySelector(arguments[0]).href.split('#')[0]", link)
     s.click(link)
     s.wait("location.href.split('#')[0] === " + json.dumps(target) + " && !!document.querySelector('#firstHeading')")
-    assert 'cephalopod' in s.js("return document.querySelector('#firstHeading').textContent.toLowerCase()")
+    assert 'disambiguation' in s.js("return document.querySelector('#firstHeading').textContent.toLowerCase()")
     print(f"PASS public Wikipedia: searched for Nautilus, opened {title!r}, followed an article link", flush=True)
 
 
@@ -180,7 +186,11 @@ def main():
     exe = options.binary.resolve()
     failures = []
     with fixture() as base:
-        args = ["--pref", "dom_indexeddb_enabled=true"] if options.upstream else []
+        args = []
+        if options.upstream:
+            for pref in ("dom_indexeddb_enabled", "dom_intersection_observer_enabled",
+                         "dom_fontface_enabled", "layout_css_container_queries_enabled"):
+                args.extend(["--pref", f"{pref}=true"])
         with browser(exe, args) as s:
             if not options.upstream:
                 s.wait("document.title === 'Наутилус' && !!document.querySelector('form[role=search]')")
