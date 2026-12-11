@@ -1,4 +1,7 @@
-param([Parameter(Mandatory = $true)][string]$Executable)
+param(
+    [Parameter(Mandatory = $true)][string]$Executable,
+    [string]$BaselineExecutable
+)
 $ErrorActionPreference = 'Stop'
 
 Add-Type @"
@@ -15,6 +18,27 @@ public static class RustyTestWindow {
     public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point { public int X, Y; }
+    [DllImport("user32.dll")]
+    private static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")]
+    private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    public static void ClickPage(IntPtr hwnd) {
+        var point = new Point { X = 310, Y = 260 };
+        if (!ClientToScreen(hwnd, ref point) || !SetCursorPos(point.X, point.Y))
+            throw new InvalidOperationException("Cannot position pointer inside Rusty");
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void Escape() {
+        keybd_event(0x1b, 0, 0, UIntPtr.Zero);
+        keybd_event(0x1b, 0, 2, UIntPtr.Zero);
+    }
     [DllImport("user32.dll")]
     private static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport("user32.dll")]
@@ -126,9 +150,67 @@ function Stop-Rusty($Process) {
     if ($Process.ExitCode -ne 0) { throw "Rusty exit code $($Process.ExitCode)" }
 }
 
+function Measure-PrivateWorkingSetMiB($Process) {
+    $tree = @($Process.Id)
+    $snapshot = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId
+    $parents = $tree
+    while ($parents.Count) {
+        $parents = @($snapshot | Where-Object { $_.ParentProcessId -in $parents -and $_.ProcessId -notin $tree } |
+            Select-Object -ExpandProperty ProcessId)
+        $tree += $parents
+    }
+    $counters = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process |
+        Where-Object { $_.IDProcess -in $tree })
+    if ($counters.Count -lt 3) { throw 'WebView2 child process memory counters missing' }
+    [Math]::Round(($counters | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB, 1)
+}
+
+function Test-TabMemory([string]$Binary, [string]$Mode, [int]$ExpectedLoaded, [string]$Label) {
+    $env:RUSTY_PROFILE_DIR = Join-Path $env:RUNNER_TEMP ("rusty-tabs-" + [guid]::NewGuid())
+    $process = Start-Process $Binary -ArgumentList 'http://127.0.0.1:18542/tabs.html' -PassThru
+    try {
+        Wait-Title $process 'Rusty tabs 0 loaded 0'
+        $window = $process.MainWindowHandle
+        $null = [RustyTestWindow]::SetForegroundWindow($window)
+        if ($Mode -eq 'Speed') { Send-WindowMessage $window 0x0111 1029 }
+        for ($i = 1; $i -le 3; $i++) {
+            [RustyTestWindow]::ClickPage($window)
+            $loaded = if ($ExpectedLoaded) { $i } else { 0 }
+            Wait-Title $process "Rusty tabs $i loaded $loaded"
+        }
+        if ([RustyTestWindow]::GetDlgItem($window, 303) -eq [IntPtr]::Zero) {
+            throw 'The third background tab is missing'
+        }
+        Start-Sleep -Seconds 2
+        $samples = @(1..3 | ForEach-Object {
+            Measure-PrivateWorkingSetMiB $process
+            Start-Sleep -Seconds 1
+        })
+        Wait-Title $process "Rusty tabs 3 loaded $ExpectedLoaded"
+        $median = ($samples | Sort-Object)[1]
+        Write-Host "MEMORY $Label | loaded=$($ExpectedLoaded + 1)/4 | private working set MiB=$median | samples=$($samples -join ', ')"
+        Send-WindowMessage $window 0x0111 1011
+        Wait-Title $process 'Rusty child 1 visit 1'
+        Send-WindowMessage $window 0x0111 1012
+        $after = [Math]::Max(1, $ExpectedLoaded)
+        Wait-Title $process "Rusty tabs 3 loaded $after"
+        if ($ExpectedLoaded -eq 0) {
+            # Change to the one-renderer budget and revisit the evicted tab.
+            Send-WindowMessage $window 0x0111 1027
+            Send-WindowMessage $window 0x0111 1011
+            Wait-Title $process 'Rusty child 1 visit 2'
+        }
+        Stop-Rusty $process
+    } finally {
+        if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+    }
+}
+
 $exe = (Resolve-Path $Executable).Path
 $fixture = Join-Path $PSScriptRoot 'fixture'
 $env:RUSTY_PROFILE_DIR = Join-Path $env:RUNNER_TEMP ("rusty-smoke-" + [guid]::NewGuid())
+$previousArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "$previousArgs --host-resolver-rules=`"MAP ads.doubleclick.net 127.0.0.1`" --proxy-bypass-list=ads.doubleclick.net".Trim()
 $fixtureProcess = $null
 $rusty = $null
 try {
@@ -270,10 +352,46 @@ try {
     Start-Sleep -Milliseconds 300
     if ([RustyTestWindow]::IsWindowVisible($lastTab)) { throw 'The tab strip did not scroll left' }
     Stop-Rusty $rusty
+    $env:RUSTY_PROFILE_DIR = Join-Path $env:RUNNER_TEMP ("rusty-web-" + [guid]::NewGuid())
+    $rusty = Start-Process $exe -ArgumentList 'http://127.0.0.1:18542/web.html' -PassThru
+    Wait-Title $rusty 'Rusty Web Ready'
+    $window = $rusty.MainWindowHandle
+    $address = [RustyTestWindow]::GetDlgItem($window, 101)
+    $null = [RustyTestWindow]::SetForegroundWindow($window)
+    $before = New-Object 'RustyTestWindow+Rect'
+    $null = [RustyTestWindow]::GetWindowRect($window, [ref]$before)
+    [RustyTestWindow]::ClickPage($window)
+    Wait-Title $rusty 'Rusty Fullscreen'
+    if ([RustyTestWindow]::IsWindowVisible($address)) { throw 'Fullscreen left address bar visible' }
+    [RustyTestWindow]::Escape()
+    Wait-Title $rusty 'Rusty Web Ready'
+    $restored = New-Object 'RustyTestWindow+Rect'
+    $null = [RustyTestWindow]::GetWindowRect($window, [ref]$restored)
+    if (-not [RustyTestWindow]::IsWindowVisible($address) -or
+        $before.Left -ne $restored.Left -or $before.Top -ne $restored.Top -or
+        $before.Right -ne $restored.Right -or $before.Bottom -ne $restored.Bottom) {
+        throw 'Escape failed to restore the address bar and original window bounds'
+    }
+    Set-Address $window 'http://127.0.0.1:18542/filter.html'
+    Wait-Title $rusty 'Rusty ads blocked'
+    Send-WindowMessage $window 0x0111 1034
+    Send-WindowMessage $window 0x0111 1002
+    Wait-Title $rusty 'Rusty ads allowed'
+    Send-WindowMessage $window 0x0111 1034
+    Send-WindowMessage $window 0x0111 1002
+    Wait-Title $rusty 'Rusty ads blocked'
+    Stop-Rusty $rusty
+    Write-Host 'Passed fullscreen and Escape, ES modules, WebAssembly, fetch, workers, IndexedDB, Web Crypto, CSS Grid, and request filtering.'
+    if ($BaselineExecutable) {
+        Test-TabMemory $BaselineExecutable 'Balanced' 3 'v0.3.1 Balanced'
+    }
+    Test-TabMemory $exe 'Balanced' 0 'current Balanced'
+    Test-TabMemory $exe 'Speed' 3 'current Speed'
     Write-Host 'Rusty smoke: address and compact layout, tab hover close, independent startup, dark page rendering, JavaScript, CSS, localStorage, navigation, bookmark and session verified.'
 }
 finally {
     if ($null -ne $rusty -and -not $rusty.HasExited) { Stop-Process -Id $rusty.Id -Force }
     if ($null -ne $fixtureProcess -and -not $fixtureProcess.HasExited) { Stop-Process -Id $fixtureProcess.Id -Force }
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previousArgs
     Remove-Item Env:RUSTY_PROFILE_DIR -ErrorAction SilentlyContinue
 }

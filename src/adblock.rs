@@ -32,6 +32,11 @@ const DOMAINS: &[&str] = &[
     "yieldmo.com",
 ];
 
+// WebView2 globs match the entire URI. Only the parsed host in blocks() can deny a request.
+pub fn resource_filters() -> impl Iterator<Item = String> {
+    DOMAINS.iter().map(|domain| format!("*://*{domain}*"))
+}
+
 pub fn blocks(host: &str) -> bool {
     let mut name = host.trim_end_matches('.');
     loop {
@@ -50,6 +55,8 @@ mod tests {
     use super::*;
     #[test]
     fn domain_boundary_blocks_subdomains_only() {
+        assert!(DOMAINS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(resource_filters().count(), DOMAINS.len());
         assert!(blocks("a.b.doubleclick.net."));
         assert!(blocks("an.yandex.ru"));
         assert!(!blocks("notdoubleclick.net"));

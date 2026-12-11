@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tab workload</title>
+<style>body { margin: 0 } a { display: grid; width: 100vw; height: 100vh; place-items: center }</style>
+<a id="link" target="_blank" rel="noopener">Open background tab</a>
+<script>
+  const id = new URLSearchParams(location.search).get("id");
+  if (id) {
+    // Touch every page and retain the array for the lifetime of the loaded document.
+    window.payload = new Uint8Array(16 * 1024 * 1024).fill(Number(id));
+    const visits = Number(localStorage.getItem("tab-" + id)) + 1;
+    localStorage.setItem("tab-" + id, visits);
+    document.title = "Rusty child " + id + " visit " + visits;
+  } else {
+    let opened = 0;
+    const link = document.querySelector("#link");
+    const update = () => {
+      const loaded = Object.keys(localStorage).filter(key => key.startsWith("tab-")).length;
+      document.title = "Rusty tabs " + opened + " loaded " + loaded;
+    };
+    link.href = "?id=1";
+    link.onclick = () => {
+      opened++;
+      link.href = "?id=" + opened;
+      update();
+    };
+    addEventListener("storage", update);
+    update();
+  }
+</script>

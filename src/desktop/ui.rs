@@ -88,6 +88,7 @@ pub struct Ui {
     pub search: HWND,
     pub list: HWND,
     pub status: HWND,
+    pub fullscreen_notice: HWND,
     back: HWND,
     forward: HWND,
     reload: HWND,
@@ -184,6 +185,7 @@ impl Ui {
             search,
             list,
             status,
+            fullscreen_notice: child(window, w!("STATIC"), "", 0, 1)?,
             back,
             forward,
             reload,
@@ -322,6 +324,7 @@ impl Ui {
         for child in [
             self.list,
             self.status,
+            self.fullscreen_notice,
             self.library_title,
             self.list_open,
             self.list_remove,
@@ -378,6 +381,36 @@ impl Ui {
         }
     }
 
+    pub fn fullscreen_layout(&self, notice: bool) -> RECT {
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.window, &mut client);
+            self.tabs.hide();
+            for control in [
+                self.back,
+                self.forward,
+                self.reload,
+                self.home,
+                self.go,
+                self.menu,
+                self.new_tab,
+                self.overflow[0],
+                self.overflow[1],
+                self.address,
+                self.address_frame,
+                self.status,
+            ] {
+                let _ = ShowWindow(control, SW_HIDE);
+            }
+            let height = 28 * GetDpiForWindow(self.window).max(96) as i32 / 96;
+            place(self.fullscreen_notice, 0, 0, client.right, height, notice);
+            if notice {
+                client.top += height;
+            }
+        }
+        client
+    }
+
     pub fn layout(
         &self,
         page: Page,
@@ -385,6 +418,7 @@ impl Ui {
         reveal_address: bool,
         show_status: bool,
     ) -> RECT {
+        let _ = unsafe { ShowWindow(self.fullscreen_notice, SW_HIDE) };
         let mut client = RECT::default();
         unsafe {
             let _ = GetClientRect(self.window, &mut client);

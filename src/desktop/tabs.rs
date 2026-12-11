@@ -90,6 +90,12 @@ impl Tabs {
         }
     }
 
+    pub fn hide(&self) {
+        for button in &self.buttons {
+            let _ = unsafe { ShowWindow(button.hwnd, SW_HIDE) };
+        }
+    }
+
     pub fn set_font(&self, font: HFONT) {
         for button in &self.buttons {
             ui::send(button.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));

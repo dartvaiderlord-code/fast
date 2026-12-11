@@ -1,4 +1,5 @@
 mod chrome;
+mod fullscreen;
 mod tabs;
 mod ui;
 mod vector;
@@ -20,11 +21,18 @@ use ui::{Page, Ui};
 use web::View;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::{
-    core::{w, Result, PCWSTR},
+    core::{w, Owned, Result, PCWSTR},
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{GetSysColorBrush, COLOR_BTNFACE},
-        System::{Com::*, LibraryLoader::GetModuleHandleW},
+        System::{
+            Com::*,
+            LibraryLoader::GetModuleHandleW,
+            Memory::{
+                CreateMemoryResourceNotification, LowMemoryResourceNotification,
+                QueryMemoryResourceNotification,
+            },
+        },
         UI::{
             Controls::*,
             HiDpi::{
@@ -41,6 +49,8 @@ const WM_EVENTS: u32 = WM_APP + 1;
 const WM_ACTION: u32 = WM_APP + 2;
 const WM_CLOSE_TAB: u32 = WM_APP + 3;
 const SAVE_TIMER: usize = 1;
+const MEMORY_TIMER: usize = 2;
+const FULLSCREEN_NOTICE_TIMER: usize = 3;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -94,11 +104,12 @@ enum Action {
     StartupAddress,
     HideAddress,
     ScrollTabsRight,
+    ExitFullscreen,
 }
 
 impl Action {
     fn from_id(id: u16) -> Option<Self> {
-        (Self::Back as u16..=Self::ScrollTabsRight as u16)
+        (Self::Back as u16..=Self::ExitFullscreen as u16)
             .contains(&id)
             .then(|| {
                 // The repr(u16) variants are contiguous in this range.
@@ -133,6 +144,7 @@ enum Event {
     Started(i32, u64),
     Finished(i32, u64, bool, COREWEBVIEW2_WEB_ERROR_STATUS),
     Metadata(i32, u64),
+    FullscreenChanged(i32, u64),
     NewTab(i32, u64, String),
     ProcessFailed(i32, u64, bool),
     ThemeFailed(i32, u64, bool, String),
@@ -167,6 +179,9 @@ struct App {
     address_open: bool,
     editing_startup: bool,
     visible: Option<i32>,
+    minimized: bool,
+    fullscreen: Option<fullscreen::Fullscreen>,
+    low_memory: Option<Owned<HANDLE>>,
     status: String,
     dirty: bool,
     env: Option<ICoreWebView2Environment>,
@@ -199,6 +214,13 @@ impl App {
             address_open: false,
             editing_startup: false,
             visible: None,
+            minimized: false,
+            fullscreen: None,
+            low_memory: unsafe {
+                CreateMemoryResourceNotification(LowMemoryResourceNotification)
+                    .ok()
+                    .map(|h| Owned::new(h))
+            },
             status: String::new(),
             dirty: false,
             env: None,
@@ -278,12 +300,15 @@ impl App {
     }
 
     fn layout(&self) {
-        let bounds = self.ui.layout(
-            self.page(),
-            &self.profile,
-            self.address_open,
-            !self.status.is_empty(),
-        );
+        let bounds = match &self.fullscreen {
+            Some(fullscreen) => self.ui.fullscreen_layout(fullscreen.notice_visible),
+            None => self.ui.layout(
+                self.page(),
+                &self.profile,
+                self.address_open,
+                !self.status.is_empty(),
+            ),
+        };
         if let Some(view) = self.visible.and_then(|id| self.views.get(&id)) {
             view.set_bounds(bounds);
         }
@@ -309,18 +334,67 @@ impl App {
         let page = self.page();
         let visible = (page == Page::Web && self.views.contains_key(&id)).then_some(id);
         if self.visible != visible {
+            self.leave_fullscreen();
             if let Some(view) = self.visible.and_then(|old| self.views.get(&old)) {
                 view.show(false);
             }
             self.visible = visible;
             self.layout();
             if let Some(view) = self.visible.and_then(|current| self.views.get(&current)) {
-                view.show(true);
+                view.show(!self.minimized);
             }
         } else {
             self.layout();
         }
         self.refresh_navigation();
+    }
+
+    fn sync_fullscreen(&mut self, id: i32) {
+        let view = &self.views[&id];
+        if !view.contains_fullscreen() {
+            self.leave_fullscreen();
+            return;
+        }
+        if self.fullscreen.is_some() || self.minimized {
+            return;
+        }
+        let origin = view.url().ok().and_then(|s| url::Url::parse(&s).ok());
+        let Some(origin) = origin.filter(|url| allowed(url.as_str())) else {
+            return;
+        };
+        match fullscreen::Fullscreen::enter(self.ui.window) {
+            Ok(fullscreen) => {
+                self.fullscreen = Some(fullscreen);
+                ui::set_text(
+                    self.ui.fullscreen_notice,
+                    &format!(
+                        "{}   ·   Esc — выйти из полного экрана",
+                        origin.origin().ascii_serialization()
+                    ),
+                );
+                unsafe { SetTimer(Some(self.ui.window), FULLSCREEN_NOTICE_TIMER, 4000, None) };
+                self.layout();
+                let _ = self.views[&id].focus();
+            }
+            Err(error) => {
+                view.exit_fullscreen();
+                self.status(&error.to_string());
+            }
+        }
+    }
+
+    fn leave_fullscreen(&mut self) {
+        let Some(fullscreen) = self.fullscreen.take() else {
+            return;
+        };
+        let _ = unsafe { KillTimer(Some(self.ui.window), FULLSCREEN_NOTICE_TIMER) };
+        if let Some(view) = self.visible.and_then(|id| self.views.get(&id)) {
+            if view.contains_fullscreen() {
+                view.exit_fullscreen();
+            }
+        }
+        fullscreen.restore(self.ui.window);
+        self.layout();
     }
 
     fn refresh_navigation(&self) {
@@ -336,7 +410,13 @@ impl App {
     }
 
     fn close_view(&mut self, id: i32) {
+        if self.visible == Some(id) {
+            self.leave_fullscreen();
+        }
         self.views.remove(&id);
+        if self.views.is_empty() {
+            let _ = unsafe { KillTimer(Some(self.ui.window), MEMORY_TIMER) };
+        }
         if self.visible == Some(id) {
             self.visible = None;
         }
@@ -349,13 +429,28 @@ impl App {
         }
     }
 
+    fn low_memory(&self) -> bool {
+        self.low_memory.as_ref().is_some_and(|handle| {
+            let mut low = Default::default();
+            unsafe { QueryMemoryResourceNotification(**handle, &mut low).is_ok() && low.as_bool() }
+        })
+    }
+
+    fn resident_limit(&self) -> usize {
+        if self.low_memory() {
+            1
+        } else {
+            self.profile.performance.resident_limit()
+        }
+    }
+
     fn trim(&mut self, max: usize) {
         let active = self.browser.active;
         while self.views.len() > max {
             let evict = self
                 .views
                 .iter()
-                .filter(|(id, _)| **id != active)
+                .filter(|(id, view)| **id != active && !view.playing_audio())
                 .min_by_key(|(_, view)| view.used)
                 .map(|(id, _)| *id);
             let Some(id) = evict else { break };
@@ -371,19 +466,23 @@ impl App {
         let foreground = self.browser.active_tab().url != EXPRESS
             && !self.views.contains_key(&active)
             && !self.failed.contains(&active);
-        let limit = self.profile.performance.resident_limit();
+        let limit = self.resident_limit();
+        let preload = self.profile.performance == Performance::Speed
+            && limit > 1
+            && self.views.len() < limit
+            && self.env.is_some();
         let id = if foreground {
             self.trim(limit - 1);
-            active
-        } else if limit > 1
-            && self.views.len() < limit
-            && (self.env.is_some() || self.browser.active_tab().url != EXPRESS)
-        {
-            let Some(id) = self.background.pop_front() else {
-                return;
-            };
-            id
+            Some(active)
+        } else if preload {
+            self.background.pop_front()
         } else {
+            None
+        };
+        let Some(id) = id else {
+            if self.views.is_empty() {
+                self.env = None;
+            }
             return;
         };
         if self.env.is_none() {
@@ -443,7 +542,16 @@ impl App {
             .iter()
             .find(|tab| tab.id == id)
             .map(|tab| tab.url.clone());
-        let result = match (result, url.filter(|url| url != EXPRESS), self.env.as_ref()) {
+        // Selection or the memory policy may have changed during asynchronous creation.
+        let wanted = id == self.browser.active
+            || (self.profile.performance == Performance::Speed
+                && !self.low_memory()
+                && self.views.len() < self.resident_limit());
+        let result = match (
+            result,
+            url.filter(|url| wanted && url != EXPRESS),
+            self.env.as_ref(),
+        ) {
             (Ok(controller), Some(url), Some(env)) => {
                 View::attach(controller, env, &self.events, id, generation).map(|view| (view, url))
             }
@@ -463,11 +571,19 @@ impl App {
                     self.status(&format!("Не удалось применить настройки WebView2: {error}"));
                 }
                 view.return_to_express = self.pending_express_back.remove(&id);
+                if self.views.is_empty() {
+                    unsafe { SetTimer(Some(self.ui.window), MEMORY_TIMER, 15_000, None) };
+                }
                 self.views.insert(id, view);
                 self.use_view(id);
-                self.trim(self.profile.performance.resident_limit());
+                self.trim(self.resident_limit());
                 self.refresh(false);
-                if id == self.browser.active || self.views.contains_key(&id) {
+                if self.visible != Some(id) {
+                    if let Some(view) = self.views.get(&id) {
+                        view.show(false);
+                    }
+                }
+                if self.views.contains_key(&id) {
                     self.navigate_view(id, &url);
                 }
             }
@@ -517,7 +633,15 @@ impl App {
             Event::Controller(id, generation, result) => {
                 self.controller_ready(id, generation, result)
             }
+            Event::FullscreenChanged(id, generation)
+                if self.valid_view(id, generation) && self.visible == Some(id) =>
+            {
+                self.sync_fullscreen(id);
+            }
             Event::Started(id, generation) if self.valid_view(id, generation) => {
+                if self.visible == Some(id) {
+                    self.leave_fullscreen();
+                }
                 self.views.get_mut(&id).unwrap().loading = true;
                 if self.visible == Some(id) {
                     self.status("Загрузка страницы…");
@@ -562,6 +686,8 @@ impl App {
                     if let Some((id, _)) = self.pending.take() {
                         self.failed.insert(id);
                     }
+                    self.leave_fullscreen();
+                    let _ = unsafe { KillTimer(Some(self.ui.window), MEMORY_TIMER) };
                     self.views.clear();
                     self.visible = None;
                     self.env = None;
@@ -649,7 +775,7 @@ impl App {
         }
         if command == "open_background" {
             let id = self.browser.tabs.last().unwrap().id;
-            if self.profile.performance != Performance::Memory {
+            if self.profile.performance == Performance::Speed {
                 self.background.push_back(id);
             }
             self.changed();
@@ -801,7 +927,10 @@ impl App {
                 self.profile.performance = Performance::Memory;
                 self.background.clear();
             }
-            Action::ModeBalanced => self.profile.performance = Performance::Balanced,
+            Action::ModeBalanced => {
+                self.profile.performance = Performance::Balanced;
+                self.background.clear();
+            }
             Action::ModeSpeed => self.profile.performance = Performance::Speed,
             Action::GoogleWeb => self.profile.web_search = !self.profile.web_search,
             Action::StartupSession => self.profile.startup = Some(Startup::Session),
@@ -853,7 +982,7 @@ impl App {
             if self.profile.web_search { "web" } else { "" },
         );
         self.ui.set_search_engine(self.profile.search);
-        self.trim(self.profile.performance.resident_limit());
+        self.trim(self.resident_limit());
         self.changed();
         self.refresh(false);
         self.ensure_view();
@@ -904,7 +1033,11 @@ impl App {
     }
 
     fn action(&mut self, action: Action) {
+        if self.fullscreen.is_some() {
+            self.leave_fullscreen();
+        }
         match action {
+            Action::ExitFullscreen => {}
             Action::Menu => {
                 if let Some(action) = self.ui.popup_menu(
                     &self.profile,
@@ -1112,7 +1245,16 @@ unsafe extern "system" fn window_proc(
                     }
                 }
             }
-            WM_SIZE => app.layout(),
+            WM_SIZE => {
+                let minimized = wparam.0 == SIZE_MINIMIZED as usize;
+                if app.minimized != minimized {
+                    app.minimized = minimized;
+                    if let Some(view) = app.visible.and_then(|id| app.views.get(&id)) {
+                        view.show(!minimized);
+                    }
+                }
+                app.layout();
+            }
             WM_MOVE => {
                 if let Some(view) = app.visible.and_then(|id| app.views.get(&id)) {
                     view.parent_moved();
@@ -1142,6 +1284,17 @@ unsafe extern "system" fn window_proc(
                 }
             }
             WM_TIMER if wparam.0 == SAVE_TIMER => app.save(),
+            WM_TIMER if wparam.0 == MEMORY_TIMER => {
+                let limit = app.resident_limit();
+                app.trim(limit);
+            }
+            WM_TIMER if wparam.0 == FULLSCREEN_NOTICE_TIMER => {
+                let _ = unsafe { KillTimer(Some(hwnd), FULLSCREEN_NOTICE_TIMER) };
+                if let Some(fullscreen) = app.fullscreen.as_mut() {
+                    fullscreen.notice_visible = false;
+                    app.layout();
+                }
+            }
             WM_CLOSE => {
                 app.save();
                 app.views.clear();
@@ -1168,6 +1321,15 @@ fn native_key(msg: &MSG, root: HWND) -> bool {
         web::pressed(VK_SHIFT.0),
         web::pressed(VK_MENU.0),
     );
+    if msg.wParam.0 == 0x1b
+        && APP.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|app| app.fullscreen.is_some())
+        })
+    {
+        action = Some(Action::ExitFullscreen);
+    }
     if action.is_none() && ui::is_tab_button(unsafe { GetDlgCtrlID(msg.hwnd) } as u16) {
         action = match msg.wParam.0 {
             0x25 => Some(Action::PreviousTab),

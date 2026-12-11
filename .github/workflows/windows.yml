@@ -35,8 +35,21 @@ jobs:
           cargo test --locked --target x86_64-pc-windows-msvc
       - name: Build Rusty for Windows x64
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Get the previous Windows build for manual memory comparisons
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'rusty-baseline'
+          gh release download v0.3.1 --repo dartvaiderlord-code/fast --pattern 'Rusty-0.3.1-windows-x64.zip' --dir $dir
+          $zip = Join-Path $dir 'Rusty-0.3.1-windows-x64.zip'
+          if ((Get-FileHash $zip).Hash -ne 'aaa570e26282a5a7ca865fecffb01095f51fe396f73c01c6f9a03aaa225d0b81') {
+            throw 'Unexpected v0.3.1 archive hash'
+          }
+          Expand-Archive $zip -DestinationPath $dir
+          "RUSTY_BASELINE_EXE=$dir/Rusty.exe" >> $env:GITHUB_ENV
       - name: Exercise the native app and WebView2
-        run: ./tests/smoke.ps1 -Executable target/x86_64-pc-windows-msvc/release/Rusty.exe
+        run: ./tests/smoke.ps1 -Executable target/x86_64-pc-windows-msvc/release/Rusty.exe -BaselineExecutable $env:RUSTY_BASELINE_EXE
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,4 +1,4 @@
-use super::{key_action, wide, Event, Events};
+use super::{key_action, wide, Action, Event, Events};
 use crate::{adblock, browser::allowed};
 use std::{cell::Cell, os::windows::ffi::OsStrExt, path::Path, rc::Rc};
 use url::Url;
@@ -303,6 +303,21 @@ impl View {
             )?;
 
             let queue = events.clone();
+            let fullscreen = Rc::new(Cell::new(false));
+            let element = fullscreen.clone();
+            self.web.add_ContainsFullScreenElementChanged(
+                &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |web, _| {
+                    let Some(web) = web else { return Ok(()) };
+                    let mut value = Default::default();
+                    web.ContainsFullScreenElement(&mut value)?;
+                    element.set(value.as_bool());
+                    queue.post(Event::FullscreenChanged(id, generation));
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let queue = events.clone();
             self.controller.add_AcceleratorKeyPressed(
                 &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
@@ -315,12 +330,17 @@ impl View {
                         return Ok(());
                     }
                     args.VirtualKey(&mut key)?;
-                    if let Some(action) = key_action(
-                        key,
-                        pressed(VK_CONTROL.0),
-                        pressed(VK_SHIFT.0),
-                        pressed(VK_MENU.0),
-                    ) {
+                    let action = if key == 0x1b && fullscreen.get() {
+                        Some(Action::ExitFullscreen)
+                    } else {
+                        key_action(
+                            key,
+                            pressed(VK_CONTROL.0),
+                            pressed(VK_SHIFT.0),
+                            pressed(VK_MENU.0),
+                        )
+                    };
+                    if let Some(action) = action {
                         args.SetHandled(true)?;
                         let mut status = Default::default();
                         args.PhysicalKeyStatus(&mut status)?;
@@ -341,27 +361,31 @@ impl View {
             return Ok(());
         }
         let context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
-        unsafe {
-            if let Ok(web) = self.web.cast::<ICoreWebView2_22>() {
+        let web22 = self.web.cast::<ICoreWebView2_22>().ok();
+        let change = |pattern: &[u16], add: bool| unsafe {
+            let uri = PCWSTR(pattern.as_ptr());
+            if let Some(web) = &web22 {
                 let sources = COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL;
-                if enabled {
-                    web.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                        w!("*"),
-                        context,
-                        sources,
-                    )?;
+                if add {
+                    web.AddWebResourceRequestedFilterWithRequestSourceKinds(uri, context, sources)
                 } else {
                     web.RemoveWebResourceRequestedFilterWithRequestSourceKinds(
-                        w!("*"),
-                        context,
-                        sources,
-                    )?;
+                        uri, context, sources,
+                    )
                 }
-            } else if enabled {
-                self.web.AddWebResourceRequestedFilter(w!("*"), context)?;
+            } else if add {
+                self.web.AddWebResourceRequestedFilter(uri, context)
             } else {
-                self.web
-                    .RemoveWebResourceRequestedFilter(w!("*"), context)?;
+                self.web.RemoveWebResourceRequestedFilter(uri, context)
+            }
+        };
+        let patterns: Vec<_> = adblock::resource_filters().map(|uri| wide(&uri)).collect();
+        for (index, pattern) in patterns.iter().enumerate() {
+            if let Err(error) = change(pattern, enabled) {
+                for applied in &patterns[..index] {
+                    let _ = change(applied, !enabled);
+                }
+                return Err(error);
             }
         }
         self.filtering = enabled;
@@ -430,7 +454,38 @@ impl View {
     }
 
     pub fn show(&self, visible: bool) {
-        let _ = unsafe { self.controller.SetIsVisible(visible) };
+        unsafe {
+            if let Ok(web) = self.web.cast::<ICoreWebView2_19>() {
+                let level = if visible {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                };
+                let _ = web.SetMemoryUsageTargetLevel(level);
+            }
+            let _ = self.controller.SetIsVisible(visible);
+        }
+    }
+
+    pub fn playing_audio(&self) -> bool {
+        let mut playing = Default::default();
+        self.web.cast::<ICoreWebView2_8>().is_ok_and(|web| unsafe {
+            web.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool()
+        })
+    }
+
+    pub fn contains_fullscreen(&self) -> bool {
+        let mut value = Default::default();
+        unsafe { self.web.ContainsFullScreenElement(&mut value).is_ok() && value.as_bool() }
+    }
+
+    pub fn exit_fullscreen(&self) {
+        unsafe {
+            let _ = self.web.ExecuteScript(
+                w!("if (document.fullscreenElement) document.exitFullscreen()"),
+                None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+            );
+        }
     }
 
     pub fn parent_moved(&self) {
