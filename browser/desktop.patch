@@ -86,7 +86,7 @@ index 4a4ba11..398193c 100644
                  clear_color,
                  upload_method,
 diff --git a/components/script/dom/element/element.rs b/components/script/dom/element/element.rs
-index 7b5d850..5e9e7f1 100644
+index 7b5d850..56e10f8 100644
 --- a/components/script/dom/element/element.rs
 +++ b/components/script/dom/element/element.rs
 @@ -89,8 +89,8 @@ use crate::dom::bindings::cell::AtomicSafeBorrowMut;
@@ -127,7 +127,7 @@ index 7b5d850..5e9e7f1 100644
 +            {
 +                return false;
 +            }
-+            if dir.eq_ignore_ascii_case("auto") || element.local_name().as_ref() == "bdi" {
++            if dir.eq_ignore_ascii_case("auto") || element.local_name() == &local_name!("bdi") {
 +                if let Some(rtl) = element.first_strong_direction() {
 +                    return rtl;
 +                }
@@ -417,14 +417,14 @@ index 09a71d3..4ed22d4 100644
              res.compile().unwrap();
          }
 diff --git a/ports/servoshell/desktop/app.rs b/ports/servoshell/desktop/app.rs
-index 45ae22d..1364e6e 100644
+index 45ae22d..c938a8a 100644
 --- a/ports/servoshell/desktop/app.rs
 +++ b/ports/servoshell/desktop/app.rs
 @@ -121,6 +121,10 @@ impl App {
              user_content_manager.add_script(Rc::new(script));
          }
  
-+        user_content_manager.add_stylesheet(Rc::new(servo::UserStyleSheet::new(
++        user_content_manager.add_stylesheet(Rc::new(servo::user_contents::UserStyleSheet::new(
 +            include_str!("../vector-icons.css").to_owned(),
 +            Url::parse("resource:///vector-icons.css").expect("Valid internal stylesheet URL"),
 +        )));
@@ -432,37 +432,84 @@ index 45ae22d..1364e6e 100644
              user_content_manager.add_stylesheet(user_stylesheet.clone());
          }
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
-index a8a5a48..bff7c06 100644
+index a8a5a48..355719f 100644
 --- a/ports/servoshell/desktop/gui.rs
 +++ b/ports/servoshell/desktop/gui.rs
-@@ -25,7 +25,7 @@ use dpi::PhysicalSize;
+@@ -25,8 +25,7 @@ use dpi::PhysicalSize;
  use egui::text::{CCursor, CCursorRange};
  use egui::text_edit::TextEditState;
  use egui::{
 -    Button, FontDefinitions, Id, Key, Label, LayerId, Modifiers, Order, PaintCallback, Panel, Vec2,
-+    Button, FontDefinitions, Id, Key, Label, LayerId, Order, PaintCallback, Panel, Vec2,
-     WidgetInfo, WidgetType,
+-    WidgetInfo, WidgetType,
++    Button, FontDefinitions, Id, Key, Label, LayerId, Order, PaintCallback, Panel,
  };
  #[cfg(any(
-@@ -76,6 +76,8 @@ pub struct Gui {
+     target_os = "windows",
+@@ -45,7 +44,7 @@ use euclid::{Length, Point2D, Rect, Scale, Size2D};
+     target_os = "macos"
+ ))]
+ use log::info;
+-use log::warn;
++
+ use servo::{
+     DeviceIndependentPixel, DevicePixel, EmbedderControlId, Image, LoadStatus,
+     OffscreenRenderingContext, PixelFormat, RenderingContext, TooltipControl, WebView, WebViewId,
+@@ -59,7 +58,11 @@ use crate::desktop::event_loop::AppEvent;
+ use crate::desktop::headed_window::{self, TOOLTIP_DELAY};
+ use crate::desktop::webview_widget::WebViewWidget;
+ use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
+-use crate::window::{ServoShellWindow, TopLevelWebViewCreationRequest};
++use crate::window::ServoShellWindow;
++
++#[path = "chrome.rs"]
++mod chrome;
++use chrome::{Icon, button};
+ 
+ pub struct ActiveTooltip {
+     id: EmbedderControlId,
+@@ -76,6 +79,10 @@ pub struct Gui {
      toolbar_height: Length<f32, DeviceIndependentPixel>,
  
      location: String,
++    cjk_loaded: bool,
++    visible_tab: Option<WebViewId>,
 +    mode_error: Option<String>,
 +    bookmark_error: Option<String>,
  
      /// Whether the location has been edited by the user without clicking Go.
      location_dirty: bool,
-@@ -282,6 +284,8 @@ impl Gui {
+@@ -254,8 +261,14 @@ impl Gui {
+             false,
+         );
+ 
+-        let font_definitions = configure_fonts();
+-        context.egui_ctx.set_fonts(font_definitions);
++        context.egui_ctx.set_visuals(egui::Visuals::dark());
++        context.egui_ctx.all_styles_mut(|style| {
++            style.visuals.window_fill = chrome::SURFACE;
++            style.visuals.widgets.hovered.weak_bg_fill = chrome::SELECTED;
++            style.visuals.selection.bg_fill = chrome::SELECTED;
++            style.spacing.button_padding = egui::vec2(8.0, 5.0);
++            style.animation_time = 0.12;
++        });
+ 
+         context
+             .egui_winit
+@@ -280,8 +293,12 @@ impl Gui {
+             rendering_context,
+             context,
              toolbar_height: Default::default(),
-             location: initial_url.to_string(),
+-            location: initial_url.to_string(),
++            location: Self::display_address(&initial_url),
++            cjk_loaded: false,
++            visible_tab: None,
              location_dirty: false,
 +            bookmark_error: None,
 +            mode_error: None,
              load_status: LoadStatus::Complete,
              status_text: None,
              tooltip: None,
-@@ -304,6 +308,25 @@ impl Gui {
+@@ -304,6 +321,25 @@ impl Gui {
          self.webview_widget_focused = focused;
      }
  
@@ -488,7 +535,163 @@ index a8a5a48..bff7c06 100644
      pub(crate) fn on_window_event(
          &mut self,
          winit_window: &Window,
-@@ -439,6 +462,7 @@ impl Gui {
+@@ -326,95 +362,61 @@ impl Gui {
+         position.y < self.toolbar_height.get()
+     }
+ 
+-    /// Create a frameless button with square sizing, as used in the toolbar.
+-    fn toolbar_button(text: &str) -> egui::Button<'_> {
+-        egui::Button::new(text)
+-            .frame(false)
+-            .min_size(Vec2 { x: 20.0, y: 20.0 })
++    fn display_address(url: &Url) -> String {
++        if url.as_str() == "servo:newtab" { String::new() } else { url.to_string() }
+     }
+ 
+-    /// Draws a browser tab, checking for clicks and queues appropriate [`UserInterfaceCommand`]s.
+-    /// Using a custom widget here would've been nice, but it doesn't seem as though egui
+-    /// supports that, so we arrange multiple Widgets in a way that they look connected.
+     fn browser_tab(
+         ui: &mut egui::Ui,
+         window: &ServoShellWindow,
+         webview: WebView,
+-        favicon_texture: Option<egui::load::SizedTexture>,
++        favicon: Option<egui::load::SizedTexture>,
++        width: f32,
++        reveal: bool,
+     ) {
++        let active = window.active_webview().map(|view| view.id()) == Some(webview.id());
+         let label = match (webview.page_title(), webview.url()) {
++            (_, Some(url)) if url.as_str() == "servo:newtab" => "Новая вкладка".into(),
+             (Some(title), _) if !title.is_empty() => title,
+             (_, Some(url)) => url.to_string(),
+-            _ => "New Tab".into(),
++            _ => "Новая вкладка".into(),
+         };
+-
+-        let inactive_bg_color = ui.visuals().window_fill;
+-        let active_bg_color = ui.visuals().widgets.active.weak_bg_fill;
+-        let active = window.active_webview().map(|webview| webview.id()) == Some(webview.id());
+-
+-        // Setup a tab frame that will contain the favicon, title and close button
+-        let mut tab_frame = egui::Frame::NONE.corner_radius(4).begin(ui);
+-        {
+-            tab_frame.content_ui.add_space(5.0);
+-
+-            let visuals = tab_frame.content_ui.visuals_mut();
+-            // Remove the stroke so we don't see the border between the close button and the label
+-            visuals.widgets.active.bg_stroke.width = 0.0;
+-            visuals.widgets.hovered.bg_stroke.width = 0.0;
+-            // Now we make sure the fill color is always the same, irrespective of state, that way
+-            // we can make sure that both the label and close button have the same background color
+-            visuals.widgets.noninteractive.weak_bg_fill = inactive_bg_color;
+-            visuals.widgets.inactive.weak_bg_fill = inactive_bg_color;
+-            visuals.widgets.hovered.weak_bg_fill = active_bg_color;
+-            visuals.widgets.active.weak_bg_fill = active_bg_color;
+-            visuals.selection.bg_fill = active_bg_color;
+-            visuals.selection.stroke.color = visuals.widgets.active.fg_stroke.color;
+-            visuals.widgets.hovered.fg_stroke.color = visuals.widgets.active.fg_stroke.color;
+-
+-            // Expansion would also show that they are 2 separate widgets
+-            visuals.widgets.active.expansion = 0.0;
+-            visuals.widgets.hovered.expansion = 0.0;
+-
+-            if let Some(favicon) = favicon_texture {
+-                tab_frame.content_ui.add(
+-                    egui::Image::from_texture(favicon)
+-                        .fit_to_exact_size(egui::vec2(16.0, 16.0))
+-                        .bg_fill(egui::Color32::TRANSPARENT),
+-                );
+-            }
+-
+-            let tab = tab_frame
+-                .content_ui
+-                // No frame: its interact rect is taller than the tab, so only the tab frame is filled.
+-                .add(Button::selectable(active, truncate_with_ellipsis(&label, 20)).frame(false))
+-                .on_hover_ui(|ui| {
+-                    ui.label(&label);
+-                });
+-
+-            let close_button = tab_frame
+-                .content_ui
+-                .add(egui::Button::new("X").fill(egui::Color32::TRANSPARENT));
+-            close_button.widget_info(|| {
+-                let mut info = WidgetInfo::new(WidgetType::Button);
+-                info.label = Some("Close".into());
+-                info
+-            });
+-            if close_button.clicked() || close_button.middle_clicked() || tab.middle_clicked() {
+-                window
+-                    .queue_user_interface_command(UserInterfaceCommand::CloseWebView(webview.id()));
+-            } else if !active && tab.clicked() {
+-                window.activate_webview(webview.id());
+-            }
++        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::hover());
++        let mut hit = rect;
++        hit.max.x -= 26.0;
++        let response = ui.interact(hit, ui.id().with("select"), egui::Sense::click());
++        chrome::info(&response, &label, Some(active));
++        if active {
++            ui.painter().rect_filled(rect, 10, chrome::SELECTED);
++            if reveal { response.scroll_to_me(Some(egui::Align::Center)); }
++        } else {
++            chrome::hover(ui, &response, 10);
+         }
+-
+-        let response = tab_frame.allocate_space(ui);
+-        let fill_color = if active || response.hovered() {
+-            active_bg_color
++        let icon = egui::Rect::from_center_size(rect.left_center() + egui::vec2(17.0, 0.0), egui::Vec2::splat(16.0));
++        if let Some(texture) = favicon {
++            egui::Image::from_texture(texture).paint_at(ui, icon);
+         } else {
+-            inactive_bg_color
+-        };
+-        tab_frame.frame.fill = fill_color;
+-        tab_frame.end(ui);
++            ui.painter().circle_stroke(icon.center(), 6.0, egui::Stroke::new(1.5_f32, chrome::MINT));
++            ui.painter().circle_filled(icon.center(), 2.0, chrome::MINT);
++        }
++        let text_rect = egui::Rect::from_min_max(rect.min + egui::vec2(32.0, 0.0), hit.max);
++        let text_color = if active { chrome::TEXT } else { chrome::SUBTLE };
++        let mut job = egui::text::LayoutJob::simple_singleline(
++            truncate_with_ellipsis(&label, 100), egui::FontId::proportional(13.0), text_color);
++        job.wrap.max_rows = 1;
++        job.wrap.max_width = text_rect.width();
++        job.wrap.break_anywhere = true;
++        let galley = ui.painter().layout_job(job);
++        ui.painter().galley(text_rect.left_center() - egui::vec2(0.0, galley.size().y / 2.0), galley, text_color);
++        let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(
++            rect.right_center()-egui::vec2(14.0,0.0), egui::Vec2::splat(22.0))));
++        let close = button(&mut close_ui, Icon::Close, "Закрыть вкладку  ·  Ctrl+W", true);
++        if close || response.middle_clicked() {
++            window.queue_user_interface_command(UserInterfaceCommand::CloseWebView(webview.id()));
++        } else if !active && response.clicked() {
++            window.activate_webview(webview.id());
++        }
++        response.on_hover_text(&label);
+     }
+ 
+     /// Update the user interface, but do not paint the updated state.
+@@ -427,6 +429,17 @@ impl Gui {
+         self.rendering_context
+             .make_current()
+             .expect("Could not make RenderingContext current");
++        // System CJK collections can occupy tens of MB. Only load them for
++        // native controls that need the glyphs. Web fonts are managed by Servo.
++        if !self.cjk_loaded {
++            let needs_font = |s: &str| s.chars().any(|ch| matches!(ch as u32,
++                0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0x20000..=0x323af));
++            if needs_font(&self.location) || window.webview_collection().all_in_creation_order()
++                .any(|(_, view)| view.page_title().as_deref().is_some_and(needs_font)) {
++                self.context.egui_ctx.set_fonts(configure_fonts());
++                self.cjk_loaded = true;
++            }
++        }
+         let Self {
+             rendering_context,
+             context,
+@@ -439,197 +452,132 @@ impl Gui {
  
          let winit_window = headed_window.winit_window();
          context.run(winit_window, |ctx| {
@@ -496,61 +699,166 @@ index a8a5a48..bff7c06 100644
              load_pending_favicons(ctx, window, favicon_textures);
  
              // TODO: While in fullscreen add some way to mitigate the increased phishing risk
-@@ -510,6 +534,44 @@ impl Gui {
-                                 ui.available_size(),
-                                 egui::Layout::right_to_left(egui::Align::Center),
-                                 |ui| {
-+                                    ui.menu_button("Закладки", |ui| {
-+                                        let mut library = state.bookmarks.borrow_mut();
-+                                        let bookmarks = match library.as_mut() {
-+                                            Ok(bookmarks) => bookmarks,
-+                                            Err(error) => { ui.label(error.to_string()); return; }
-+                                        };
-+                                        if let Some(view) = window.active_webview()
-+                                            && let Some(url) = view.url().filter(|u| matches!(u.scheme(), "http" | "https"))
-+                                        {
-+                                            let saved = bookmarks.entries().iter().any(|(_, href)| href == url.as_str());
-+                                            if ui.button(if saved { "Удалить текущую" } else { "Добавить текущую" }).clicked() {
-+                                                let title = view.page_title().unwrap_or_else(|| url.to_string());
-+                                                self.bookmark_error = bookmarks.toggle(&title, &url).err().map(|e| e.to_string());
-+                                            }
-+                                        }
-+                                        if let Some(error) = &self.bookmark_error { ui.label(error); }
-+                                        if bookmarks.entries().is_empty() { ui.label("Закладок пока нет"); }
-+                                        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-+                                            for (title, href) in bookmarks.entries() {
-+                                                if ui.button(truncate_with_ellipsis(title, 42)).on_hover_text(href).clicked() {
-+                                                    window.queue_user_interface_command(UserInterfaceCommand::Go(href.clone()));
-+                                                    ui.close();
-+                                                }
-+                                            }
-+                                        });
-+                                    });
-+                                    let memory = &state.servoshell_preferences.memory;
-+                                    ui.menu_button(memory.active.label(), |ui| {
-+                                        ui.label("Режим при следующем запуске");
-+                                        for mode in crate::nautilus::Mode::ALL {
-+                                            if ui.add(Button::selectable(memory.next.get() == mode, mode.label())).clicked() {
-+                                                self.mode_error = memory.save(mode).err().map(|e| e.to_string());
-+                                            }
-+                                        }
-+                                        if let Some(error) = &self.mode_error {
-+                                            ui.colored_label(ui.visuals().error_fg_color, error);
-+                                        }
-+                                    });
-                                     let mut experimental_preferences_enabled =
-                                         state.experimental_preferences_enabled();
-                                     let prefs_toggle = ui
-@@ -536,35 +598,14 @@ impl Gui {
-                                         ui.available_size(),
-                                         egui::TextEdit::singleline(location)
-                                             .id(location_id)
+             // when not displaying the URL bar: https://github.com/servo/servo/issues/32443
+             // Show toolbar unless fullscreen is from document (web API)
+             if !headed_window.is_fullscreen_from_document() {
+-                let frame = egui::Frame::default()
+-                    .fill(ctx.style().visuals.window_fill)
+-                    .inner_margin(4.0);
+-                Panel::top("toolbar").frame(frame).show_inside(ctx, |ui| {
+-                    ui.allocate_ui_with_layout(
+-                        ui.available_size(),
+-                        egui::Layout::left_to_right(egui::Align::Center),
+-                        |ui| {
+-                            let back_button =
+-                                ui.add_enabled(self.can_go_back, Gui::toolbar_button("⏴"));
+-                            back_button.widget_info(|| {
+-                                let mut info = WidgetInfo::new(WidgetType::Button);
+-                                info.label = Some("Back".into());
+-                                info
++                let frame = |color| egui::Frame::NONE.fill(color)
++                    .inner_margin(egui::Margin::symmetric(9, 5));
++                Panel::top("tabs").frame(frame(chrome::TABS)).show_separator_line(false).show_inside(ctx, |ui| {
++                    let active = window.active_webview().map(|v| v.id());
++                    let reveal = active != self.visible_tab;
++                    if reveal { *location_dirty = false; }
++                    self.visible_tab = active;
++                    ui.horizontal(|ui| {
++                        ui.spacing_mut().item_spacing.x = 4.0;
++                        let views = window.webviews();
++                        let width = (ui.available_width() - 36.0).max(60.0);
++                        let tab_width = (width / views.len().max(1) as f32 - 4.0).clamp(98.0, 210.0);
++                        egui::ScrollArea::horizontal().max_width(width)
++                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
++                            .show(ui, |ui| {
++                                ui.horizontal(|ui| {
++                                    for (id, view) in views {
++                                        let icon = favicon_textures.get(&id).map(|(_, texture)| *texture);
++                                        ui.push_id(id, |ui| Self::browser_tab(ui, window, view, icon, tab_width, reveal));
++                                    }
++                                });
+                             });
+-                            if back_button.clicked() {
++                        if button(ui, Icon::Plus, "Новая вкладка  ·  Ctrl+T", true) {
++                            window.queue_user_interface_command(UserInterfaceCommand::NewWebView);
++                        }
++                    });
++                });
++                let outer = Panel::top("toolbar").frame(frame(chrome::SURFACE)).show_separator_line(false).show_inside(ctx, |ui| {
++                    ui.horizontal(|ui| {
++                        ui.spacing_mut().item_spacing.x = 3.0;
++                        let narrow = ui.available_width() < 620.0;
++                        let loading = matches!(self.load_status, LoadStatus::Started | LoadStatus::HeadParsed);
++                        for (icon, label, enabled, action) in [
++                            (Icon::Back, "Назад  ·  Alt+←", self.can_go_back, UserInterfaceCommand::Back),
++                            (Icon::Forward, "Вперёд  ·  Alt+→", self.can_go_forward, UserInterfaceCommand::Forward),
++                            (Icon::Reload, "Обновить  ·  Ctrl+R", true, UserInterfaceCommand::Reload),
++                            (Icon::Home, "На главную", true, UserInterfaceCommand::Go("servo:newtab".into())),
++                        ] {
++                            if button(ui, icon, label, enabled) {
+                                 *location_dirty = false;
+-                                window.queue_user_interface_command(UserInterfaceCommand::Back);
++                                window.queue_user_interface_command(action);
+                             }
+-
+-                            let forward_button =
+-                                ui.add_enabled(self.can_go_forward, Gui::toolbar_button("⏵"));
+-                            forward_button.widget_info(|| {
+-                                let mut info = WidgetInfo::new(WidgetType::Button);
+-                                info.label = Some("Forward".into());
+-                                info
+-                            });
+-                            if forward_button.clicked() {
++                        }
++                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
++                            let on = state.experimental_preferences_enabled();
++                            let tip = if on { "☢ Выключить эксперименты и обновить все вкладки" }
++                                      else { "☢ Включить эксперименты и обновить все вкладки" };
++                            if button(ui, Icon::Lab(on), tip, true) {
++                                state.set_experimental_preferences_enabled(!on);
+                                 *location_dirty = false;
+-                                window.queue_user_interface_command(UserInterfaceCommand::Forward);
+-                            }
+-
+-                            match self.load_status {
+-                                LoadStatus::Started | LoadStatus::HeadParsed => {
+-                                    let stop_button = ui.add(Gui::toolbar_button("X"));
+-                                    stop_button.widget_info(|| {
+-                                        let mut info = WidgetInfo::new(WidgetType::Button);
+-                                        info.label = Some("Stop".into());
+-                                        info
+-                                    });
+-                                    if stop_button.clicked() {
+-                                        warn!("Do not support stop yet.");
+-                                    }
+-                                },
+-                                LoadStatus::Complete | LoadStatus::Stopped => {
+-                                    let reload_button = ui.add(Gui::toolbar_button("↻"));
+-                                    reload_button.widget_info(|| {
+-                                        let mut info = WidgetInfo::new(WidgetType::Button);
+-                                        info.label = Some("Reload".into());
+-                                        info
+-                                    });
+-                                    if reload_button.clicked() {
+-                                        *location_dirty = false;
+-                                        window.queue_user_interface_command(
+-                                            UserInterfaceCommand::Reload,
+-                                        );
+-                                    }
+-                                },
++                                window.queue_user_interface_command(UserInterfaceCommand::ReloadAll);
+                             }
+-                            ui.add_space(2.0);
+-
+-                            ui.allocate_ui_with_layout(
+-                                ui.available_size(),
+-                                egui::Layout::right_to_left(egui::Align::Center),
+-                                |ui| {
+-                                    let mut experimental_preferences_enabled =
+-                                        state.experimental_preferences_enabled();
+-                                    let prefs_toggle = ui
+-                                        .toggle_value(&mut experimental_preferences_enabled, "☢")
+-                                        .on_hover_text("Enable experimental prefs");
+-                                    prefs_toggle.widget_info(|| {
+-                                        let mut info = WidgetInfo::new(WidgetType::Button);
+-                                        info.label = Some("Enable experimental preferences".into());
+-                                        info.selected = Some(experimental_preferences_enabled);
+-                                        info
+-                                    });
+-                                    if prefs_toggle.clicked() {
+-                                        state.set_experimental_preferences_enabled(
+-                                            experimental_preferences_enabled,
+-                                        );
+-                                        *location_dirty = false;
+-                                        window.queue_user_interface_command(
+-                                            UserInterfaceCommand::ReloadAll,
+-                                        );
+-                                    }
+-
+-                                    let location_id = egui::Id::new("location_input");
+-                                    let location_field = ui.add_sized(
+-                                        ui.available_size(),
+-                                        egui::TextEdit::singleline(location)
+-                                            .id(location_id)
 -                                            .hint_text("Search or enter address"),
-+                                            .hint_text("Поиск или адрес"),
-                                     );
- 
-                                     if location_field.changed() {
-                                         *location_dirty = true;
+-                                    );
+-
+-                                    if location_field.changed() {
+-                                        *location_dirty = true;
++                            ui.menu_button(egui::RichText::new(if narrow { "★" } else { "★  Закладки" }).color(chrome::TEXT), |ui| {
++                                ui.set_min_width(200.0);
++                                let mut library = state.bookmarks.borrow_mut();
++                                let bookmarks = match library.as_mut() {
++                                    Ok(bookmarks) => bookmarks,
++                                    Err(error) => { ui.label(error.to_string()); return; }
++                                };
++                                if let Some(view) = window.active_webview()
++                                    && let Some(url) = view.url().filter(|u| matches!(u.scheme(), "http" | "https"))
++                                {
++                                    let saved = bookmarks.entries().iter().any(|(_, href)| href == url.as_str());
++                                    if ui.button(if saved { "Удалить текущую" } else { "Добавить текущую" }).clicked() {
++                                        let title = view.page_title().unwrap_or_else(|| url.to_string());
++                                        self.bookmark_error = bookmarks.toggle(&title, &url).err().map(|e| e.to_string());
                                      }
 -                                    // Handle adddress bar shortcut.
 -                                    if ui.input(|i| {
@@ -559,7 +867,15 @@ index a8a5a48..bff7c06 100644
 -                                        } else {
 -                                            i.clone().consume_key(Modifiers::COMMAND, Key::L) ||
 -                                                i.clone().consume_key(Modifiers::ALT, Key::D)
--                                        }
++                                }
++                                if let Some(error) = &self.bookmark_error { ui.label(error); }
++                                if bookmarks.entries().is_empty() { ui.label("Закладок пока нет"); }
++                                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
++                                    for (title, href) in bookmarks.entries() {
++                                        if ui.button(truncate_with_ellipsis(title, 42)).on_hover_text(href).clicked() {
++                                            window.queue_user_interface_command(UserInterfaceCommand::Go(href.clone()));
++                                            ui.close();
+                                         }
 -                                    }) {
 -                                        // The focus request immediately makes gained_focus return true.
 -                                        location_field.request_focus();
@@ -575,11 +891,122 @@ index a8a5a48..bff7c06 100644
 -                                            CCursor::new(location.len()),
 -                                        )));
 -                                        state.store(ui.ctx(), location_id);
-+                                    if location_field.gained_focus() {
-+                                        Self::select_address(ui.ctx(), location_id, location);
                                      }
-                                     // Navigate to address when enter is pressed in the address bar.
-                                     if location_field.lost_focus() &&
+-                                    // Navigate to address when enter is pressed in the address bar.
+-                                    if location_field.lost_focus() &&
+-                                        ui.input(|i| i.clone().key_pressed(Key::Enter))
+-                                    {
+-                                        window.queue_user_interface_command(
+-                                            UserInterfaceCommand::Go(location.clone()),
+-                                        );
+-                                    }
+-                                },
+-                            );
+-                        },
+-                    );
+-                });
+-
+-                // A simple Tab header strip
+-                let outer = Panel::top("tabs").show_inside(ctx, |ui| {
+-                    // Add scroll for overflowing tabs
+-                    egui::ScrollArea::horizontal()
+-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+-                        .show(ui, |ui| {
+-                            ui.allocate_ui_with_layout(
+-                                ui.available_size(),
+-                                egui::Layout::left_to_right(egui::Align::Center),
+-                                |ui| {
+-                                    for (id, webview) in window.webviews().into_iter() {
+-                                        let favicon = favicon_textures
+-                                            .get(&id)
+-                                            .map(|(_, favicon)| favicon)
+-                                            .copied();
+-                                        Self::browser_tab(ui, window, webview, favicon);
+-                                    }
+-
+-                                    let new_tab_button = ui.add(Gui::toolbar_button("+"));
+-                                    new_tab_button.widget_info(|| {
+-                                        let mut info = WidgetInfo::new(WidgetType::Button);
+-                                        info.label = Some("New tab".into());
+-                                        info
+-                                    });
+-                                    if new_tab_button.clicked() {
+-                                        window.queue_user_interface_command(
+-                                            UserInterfaceCommand::NewWebView,
+-                                        );
++                                });
++                            });
++                            let memory = &state.servoshell_preferences.memory;
++                            ui.menu_button(egui::RichText::new(memory.active.label()).color(chrome::MINT), |ui| {
++                                ui.set_min_width(200.0);
++                                ui.label("Режим при следующем запуске");
++                                for mode in crate::nautilus::Mode::ALL {
++                                    if ui.add(Button::selectable(memory.next.get() == mode, mode.label())).clicked() {
++                                        self.mode_error = memory.save(mode).err().map(|e| e.to_string());
+                                     }
++                                }
++                                if let Some(error) = &self.mode_error {
++                                    ui.colored_label(ui.visuals().error_fg_color, error);
++                                }
++                            });
+ 
+-                                    let new_window_button = ui.add(Gui::toolbar_button("⊞"));
+-                                    new_window_button.widget_info(|| {
+-                                        let mut info = WidgetInfo::new(WidgetType::Button);
+-                                        info.label = Some("New window".into());
+-                                        info
+-                                    });
+-                                    if new_window_button.clicked() {
+-                                        let url = Url::parse("servo:newtab")
+-                                            .expect("'servo:newtab' should be valid");
+-                                        window.queue_user_interface_command(
+-                                            UserInterfaceCommand::NewWindow(
+-                                                TopLevelWebViewCreationRequest::WithUrl(url),
+-                                            ),
+-                                        );
+-                                    }
+-                                },
+-                            );
+-                        })
++                            let id = Id::new("location_input");
++                            let focused = ui.memory(|mem| mem.has_focus(id));
++                            let border = if focused { chrome::MINT } else { egui::Color32::from_rgb(47,60,73) };
++                            let field = egui::Frame::NONE.fill(chrome::TABS)
++                                .stroke(egui::Stroke::new(1.0_f32,border))
++                                .corner_radius(14).inner_margin(egui::Margin::symmetric(12,3))
++                                .show(ui, |ui| {
++                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
++                                        if loading { ui.add(egui::Spinner::new().size(14.0).color(chrome::MINT)); }
++                                        ui.add_sized([ui.available_width().max(30.0),24.0],
++                                            egui::TextEdit::singleline(location).id(id).frame(egui::Frame::NONE)
++                                                .text_color(chrome::TEXT).vertical_align(egui::Align::Center)
++                                                .hint_text("Поиск или адрес сайта"))
++                                    }).inner
++                                }).inner;
++                            if field.changed() { *location_dirty = true; }
++                            if field.gained_focus() { Self::select_address(ui.ctx(), id, location); }
++                            if field.lost_focus() {
++                                *location_dirty = false;
++                                if ui.input(|i| i.key_pressed(Key::Enter)) && !location.trim().is_empty() {
++                                    window.queue_user_interface_command(UserInterfaceCommand::Go(location.clone()));
++                                }
++                            }
++                        });
++                    });
+                 });
+-
+                 *toolbar_height = Length::new(outer.response.rect.max.y);
+             } else {
+                 *toolbar_height = Length::default();
+@@ -784,7 +732,7 @@ impl Gui {
+ 
+         let current_url_string = window
+             .active_webview()
+-            .and_then(|webview| Some(webview.url()?.to_string()));
++            .and_then(|webview| Some(Self::display_address(&webview.url()?)));
+         match current_url_string {
+             Some(location) if location != self.location => {
+                 self.location = location;
 diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
 index 3365062..bf49135 100644
 --- a/ports/servoshell/desktop/headed_window.rs
@@ -674,18 +1101,20 @@ index 399e0c4..9742ee9 100644
  mod prefs;
  #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 diff --git a/ports/servoshell/platform/windows/servoshell.exe.manifest b/ports/servoshell/platform/windows/servoshell.exe.manifest
-index 6ac6e69..8365c67 100644
+index 6ac6e69..becb26d 100644
 --- a/ports/servoshell/platform/windows/servoshell.exe.manifest
 +++ b/ports/servoshell/platform/windows/servoshell.exe.manifest
-@@ -3,7 +3,7 @@
+@@ -3,8 +3,8 @@
            manifestVersion="1.0"
            xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
    <assemblyIdentity type="win32"
 -                    name="servo.ServoShell"
+-                    version="0.9.0.0"/>
 +                    name="Nautilus.Browser"
-                     version="0.9.0.0"/>
++                    version="0.10.0.0"/>
  
    <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+     <application>
 diff --git a/ports/servoshell/prefs.rs b/ports/servoshell/prefs.rs
 index e557d8a..8cbe059 100644
 --- a/ports/servoshell/prefs.rs

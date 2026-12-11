@@ -1,0 +1,162 @@
+// Copyright 2026 Nautilus contributors. SPDX-License-Identifier: MPL-2.0
+//! Resolution-independent controls for the native window.
+use egui::{Color32, Pos2, Response, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, vec2};
+
+pub(super) const SURFACE: Color32 = Color32::from_rgb(25, 32, 41);
+pub(super) const TABS: Color32 = Color32::from_rgb(17, 23, 31);
+pub(super) const SELECTED: Color32 = Color32::from_rgb(29, 71, 81);
+pub(super) const TEXT: Color32 = Color32::from_rgb(229, 239, 244);
+pub(super) const SUBTLE: Color32 = Color32::from_rgb(167, 186, 199);
+pub(super) const MINT: Color32 = Color32::from_rgb(111, 224, 205);
+
+#[derive(Clone, Copy)]
+pub(super) enum Icon {
+    Back,
+    Forward,
+    Reload,
+    Home,
+    Plus,
+    Close,
+    Lab(bool),
+}
+
+pub(super) fn info(response: &Response, label: &str, selected: Option<bool>) {
+    response.widget_info(|| {
+        let mut info = WidgetInfo::new(WidgetType::Button);
+        info.label = Some(label.into());
+        info.selected = selected;
+        info
+    });
+}
+
+pub(super) fn hover(ui: &Ui, response: &Response, radius: u8) {
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.11);
+    if t > 0.0 {
+        ui.painter().rect_filled(
+            response.rect,
+            radius,
+            Color32::from_white_alpha((23.0 * t) as u8),
+        );
+    }
+}
+
+fn line(ui: &Ui, center: Pos2, stroke: Stroke, points: &[(f32, f32)]) {
+    let points = points.iter().map(|&(x, y)| center + vec2(x, y)).collect();
+    ui.painter().add(Shape::line(points, stroke));
+}
+
+pub(super) fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> bool {
+    let side = if matches!(icon, Icon::Close) {
+        22.0
+    } else {
+        30.0
+    };
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(side, side),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    info(
+        &response,
+        label,
+        if let Icon::Lab(on) = icon {
+            Some(on)
+        } else {
+            None
+        },
+    );
+    let p = ui.painter();
+    let c = rect.center();
+    let color = match icon {
+        Icon::Lab(true) => {
+            p.rect_filled(rect, 10, Color32::from_rgb(255, 195, 92));
+            TABS
+        }
+        Icon::Lab(false) => Color32::from_rgb(255, 198, 96),
+        _ if !enabled => Color32::from_rgb(77, 93, 106),
+        Icon::Plus => MINT,
+        _ => TEXT,
+    };
+    if enabled {
+        hover(ui, &response, 8);
+    }
+    let stroke = Stroke::new(1.55_f32, color);
+    let path = |points: &[(f32, f32)]| line(ui, c, stroke, points);
+    match icon {
+        Icon::Back | Icon::Forward => {
+            let d = if matches!(icon, Icon::Back) {
+                1.0
+            } else {
+                -1.0
+            };
+            path(&[(6.0 * d, 0.0), (-6.0 * d, 0.0)]);
+            path(&[(-0.5 * d, -5.5), (-6.0 * d, 0.0), (-0.5 * d, 5.5)]);
+        }
+        Icon::Reload => {
+            let points: Vec<_> = (0..=24)
+                .map(|i| {
+                    let angle = 0.28 + i as f32 * 0.216;
+                    c + vec2(angle.cos(), angle.sin()) * 6.1
+                })
+                .collect();
+            p.add(Shape::line(points, stroke));
+            path(&[(4.6, -7.7), (4.6, -4.3), (1.0, -4.3)]);
+        }
+        Icon::Home => {
+            path(&[(-7.3, -0.6), (0.0, -6.9), (7.3, -0.6)]);
+            path(&[
+                (-5.4, -2.1),
+                (-5.4, 5.9),
+                (-1.7, 5.9),
+                (-1.7, 1.4),
+                (1.7, 1.4),
+                (1.7, 5.9),
+                (5.4, 5.9),
+                (5.4, -2.1),
+            ]);
+        }
+        Icon::Plus => {
+            path(&[(-5.8, 0.0), (5.8, 0.0)]);
+            path(&[(0.0, -5.8), (0.0, 5.8)]);
+        }
+        Icon::Close => {
+            path(&[(-3.6, -3.6), (3.6, 3.6)]);
+            path(&[(3.6, -3.6), (-3.6, 3.6)]);
+        }
+        Icon::Lab(_) => {
+            // Three fan blades and a small gap around the hub, even without symbol fonts.
+            for blade in 0..3 {
+                let points = (0..=6)
+                    .map(|i| {
+                        let a = (blade * 120 + i * 10) as f32;
+                        c + vec2(a.to_radians().cos(), -a.to_radians().sin()) * 9.5
+                    })
+                    .chain(std::iter::once(c))
+                    .collect();
+                p.add(Shape::convex_polygon(points, color, Stroke::NONE));
+            }
+            p.circle_filled(
+                c,
+                3.6,
+                if matches!(icon, Icon::Lab(true)) {
+                    Color32::from_rgb(255, 195, 92)
+                } else {
+                    TABS
+                },
+            );
+            p.circle_filled(c, 2.1, color);
+        }
+    }
+    if !enabled {
+        return false;
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+        .clicked()
+}

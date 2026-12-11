@@ -1,8 +1,51 @@
 <!doctype html>
-<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Наутилус</title><link rel="stylesheet" href="resource:///newtab.css">
-<main><header><img src="resource:///nautilus.png" width="48" height="48" alt=""> Наутилус</header>
-<form action="https://duckduckgo.com/" role="search"><label for="q">Поиск в интернете</label>
-<div><input id="q" name="q" type="search" placeholder="Что найти?" autofocus><button>Найти</button></div></form>
-<nav aria-label="Быстрые ссылки"><a href="https://ru.wikipedia.org/">Википедия</a>
-<a href="https://github.com/">GitHub</a><a href="https://developer.mozilla.org/">MDN</a></nav></main></html>
+<html lang="ru" data-theme="sea">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Наутилус</title>
+  <link rel="stylesheet" href="resource:///newtab.css">
+</head>
+<body>
+  <main>
+    <h1><span class="shell" aria-hidden="true"></span>Наутилус</h1>
+    <form id="search" action="https://duckduckgo.com/" role="search">
+      <span class="glass" aria-hidden="true"></span>
+      <input id="q" name="q" type="text" placeholder="Поиск или адрес сайта" aria-label="Поиск или адрес сайта" required autofocus autocomplete="off">
+      <button id="go" aria-label="Перейти"><span></span></button>
+    </form>
+    <nav id="links" aria-label="Быстрые ссылки"></nav>
+  </main>
+  <footer>
+    <button id="customize"><span class="sliders" aria-hidden="true"></span>Настроить</button>
+  </footer>
+  <dialog id="panel" aria-labelledby="settings">
+    <header><h2 id="settings">Настроить главную</h2><button id="close" aria-label="Закрыть">×</button></header>
+    <h3>Оформление</h3>
+    <div id="themes">
+      <button data-value="sea"><i></i>Прилив</button>
+      <button data-value="dusk"><i></i>Закат</button>
+      <button data-value="night"><i></i>Графит</button>
+      <button data-value="day"><i></i>Свет</button>
+    </div>
+    <h3><label for="engine">Поиск на главной</label></h3>
+    <select id="engine">
+      <option value="ddg">DuckDuckGo</option>
+      <option value="ya">Яндекс</option>
+      <option value="google">Google</option>
+    </select>
+    <h3>Быстрые ссылки</h3>
+    <div id="edit-list"></div>
+    <form id="editor" autocomplete="off">
+      <input id="title" aria-label="Название сайта" placeholder="Название" maxlength="24" required>
+      <input id="url" aria-label="Адрес сайта" placeholder="example.org" maxlength="2048" required>
+      <div class="actions">
+        <button type="button" id="cancel" hidden>Отмена</button>
+        <button id="save">Добавить</button>
+      </div>
+    </form>
+    <p id="message" role="status"></p>
+  </dialog>
+  <script src="resource:///newtab.js"></script>
+</body>
+</html>

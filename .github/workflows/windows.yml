@@ -118,3 +118,17 @@ jobs:
       - name: Check form submission and WebM playback in every mode
         if: ${{ !cancelled() }}
         run: python tests/nautilus/packaged.py package/Nautilus.exe media
+      - name: Compare with Nautilus 0.9.0 and check reported pages
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://github.com/dartvaiderlord-code/fast/releases/download/nautilus-v0.9.0/Nautilus-windows-x64.zip' -OutFile previous.zip
+          if ((Get-FileHash previous.zip).Hash -ne 'b9bf87e1f56ef2c09d2f8ef2aca800ae9abc42c28178dda41ccac55acfcd2300') { throw 'Unexpected 0.9.0 checksum' }
+          Expand-Archive previous.zip -DestinationPath previous
+          python tests/nautilus/compare.py previous/Nautilus.exe package/Nautilus.exe
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Nautilus-ui
+          path: screens/*.png
+          if-no-files-found: ignore

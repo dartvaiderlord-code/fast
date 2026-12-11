@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 290" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="ink" x2="0" y2="1">
+      <stop stop-color="#75efdb" stop-opacity=".28"/><stop offset="1" stop-color="#42829a" stop-opacity="0"/>
+    </linearGradient>
+    <path id="crest" d="M-70 151C160 -60 319 24 541 140S932 275 1125 153 1360 6 1515 117"/>
+    <path id="drift" d="M-90 53C164 12 347 280 652 199S1036 12 1250 88 1474 223 1580 194"/>
+    <g id="ripples" fill="none" stroke-width="1.1">
+      <use href="#crest"/><use href="#crest" y="9"/><use href="#crest" y="18"/><use href="#crest" y="27"/>
+      <use href="#crest" y="36"/><use href="#crest" y="45"/><use href="#crest" y="54"/><use href="#crest" y="63"/>
+    </g>
+  </defs>
+  <path d="M-90 53C164 12 347 280 652 199S1036 12 1250 88 1474 223 1580 194V320H-90Z" fill="#09182d" opacity=".24"/>
+  <g stroke="url(#ink)" opacity=".69">
+    <use href="#ripples"/><use href="#ripples" y="72"/><use href="#ripples" y="144"/>
+  </g>
+  <path d="M-70 151C160 -60 319 24 541 140S932 275 1125 153 1360 6 1515 117V320H-70Z" fill="#071626" opacity=".30"/>
+  <g fill="none" stroke="#88e7da" opacity=".15">
+    <use href="#drift"/><use href="#drift" x="-6" y="12"/><use href="#drift" x="-12" y="24"/>
+    <use href="#drift" x="-18" y="36"/><use href="#drift" x="-24" y="48"/><use href="#drift" x="-30" y="60"/>
+  </g>
+</svg>

@@ -67,8 +67,8 @@ class Session:
 
 
 @contextlib.contextmanager
-def browser(exe, args, *, headless=True):
-    with tempfile.TemporaryDirectory() as profile:
+def browser(exe, args, *, headless=True, profile=None):
+    with (tempfile.TemporaryDirectory() if profile is None else contextlib.nullcontext(profile)) as profile:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -173,6 +173,70 @@ def visibility(s, base):
     print("PASS checkVisibility on live CSS changes, inherited styles, hidden and detached elements", flush=True)
 
 
+def direction(s, base):
+    s.go(base + "/details.html")
+    checks = s.js("""
+        const root = document.createElement('section');
+        const style = document.createElement('style');
+        style.textContent = '#probe:dir(rtl) { opacity: 0.4 } #probe:dir(ltr) { opacity: 0.8 }';
+        document.head.append(style);
+        root.innerHTML = '<i id="probe"></i><span dir="auto">123 שלום</span><bdi>abc</bdi>';
+        document.body.append(root);
+        root.dir = 'rtl';
+        const item = root.firstChild;
+        const result = {
+          selector: CSS.supports('selector(:dir(rtl))'),
+          inherits: item.matches(':dir(RTL)') && !item.matches(':dir(ltr)'),
+          closest: item.closest('section:dir(rtl)') === root,
+          auto: root.querySelector('span:dir(rtl)') === item.nextSibling,
+          bdi: root.lastChild.matches(':dir(ltr)'),
+          style: getComputedStyle(item).opacity === '0.4',
+          invalid: !CSS.supports('selector(:dir(auto))')
+        };
+        root.dir = 'ltr';
+        result.changed = item.matches(':dir(ltr)') && getComputedStyle(item).opacity === '0.8';
+        return result;
+    """)
+    assert all(checks.values()), checks
+    print("PASS :dir() in CSS, DOM, inherited and automatic direction, live attribute changes", flush=True)
+
+
+def home(exe, base):
+    with tempfile.TemporaryDirectory() as profile:
+        with browser(exe, [], profile=profile) as s:
+            s.wait("document.querySelectorAll('#links a').length === 5")
+            s.click("#customize")
+            s.click("[data-value=dusk]")
+            s.js("""
+                const select = document.querySelector('#engine');
+                select.value = 'ya';
+                select.dispatchEvent(new Event('change'));
+            """)
+            s.type("#title", "Fixture")
+            s.type("#url", base + "/details.html")
+            s.click("#save")
+            s.wait("document.querySelectorAll('#links a').length === 6")
+            assert s.js("return localStorage.getItem('nautilus.home.v1')"), s.js("return document.body.innerText")
+            s.click("#close")
+        with browser(exe, [], profile=profile) as s:
+            s.wait("document.documentElement.dataset.theme === 'dusk' && document.querySelector('#engine').value === 'ya'")
+            s.click("#links a:nth-child(6)")
+            s.wait("location.pathname === '/details.html'")
+            assert s.js("return localStorage.getItem('nautilus.home.v1') === null")
+            s.go("servo:newtab")
+            s.click("#customize")
+            s.click("#edit-list div:last-child button:first-child")
+            s.js("document.querySelector('#url').value='javascript:alert(1)'")
+            s.click("#save")
+            s.wait("!!document.querySelector('#message').textContent")
+            s.click("#edit-list div:last-child button:last-child")
+            s.wait("document.querySelectorAll('#links a').length === 5")
+            s.click("#close")
+            s.type("#q", base + "/details.html" + ENTER)
+            s.wait("location.pathname === '/details.html'")
+        print("PASS home appearance, search provider and shortcut persist across restarts, links and address work", flush=True)
+
+
 def github_repository(s):
     s.go("https://github.com/dartvaiderlord-code/fast/tree/feature/nautilus")
     for path in ("/tree/feature/nautilus/browser", "/blob/feature/nautilus/browser/desktop.patch"):
@@ -256,6 +320,8 @@ def main():
         with browser(exe, args) as s:
             if not options.upstream:
                 s.wait("document.title === 'Наутилус' && !!document.querySelector('form[role=search]')")
+                if not options.public_only:
+                    direction(s, base)
             for name, run in [("fixture", lambda: local_app(s, base)),
                               ("visibility", lambda: visibility(s, base)),
                               ("React", lambda: todomvc(s, "https://todomvc.com/examples/react/dist/", False)),
@@ -269,6 +335,8 @@ def main():
                 except Exception as exc:
                     failures.append(f"{name}: {exc}")
                     print("FAIL", failures[-1], flush=True)
+        if not options.upstream and not options.public_only:
+            home(exe, base)
     if not options.upstream:
         for mode, depth in [("eco", 1), ("balanced", 3), ("speed", 10)]:
             with browser(exe, ["--mode", mode, "servo:config"]) as s:
