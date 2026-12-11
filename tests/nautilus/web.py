@@ -98,7 +98,11 @@ def browser(exe, args):
                     session.call("DELETE", "", timeout=3)
             if proc.poll() is None:
                 proc.terminate()
-            proc.wait(timeout=10)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
 
 
 @contextlib.contextmanager
@@ -130,8 +134,8 @@ def local_app(s, base):
     print("PASS local form, CSS Grid, fetch, WebAssembly, ES module, worker, IndexedDB, refresh and Back", flush=True)
 
 
-def todomvc(s):
-    s.go("https://todomvc.com/examples/react/dist/")
+def todomvc(s, url, persist):
+    s.go(url)
     s.wait("!!document.querySelector('.new-todo')")
     s.type(".new-todo", "Exercise Nautilus" + ENTER)
     s.wait("document.querySelector('.todo-list li label')?.textContent === 'Exercise Nautilus'")
@@ -141,11 +145,14 @@ def todomvc(s):
     s.wait("document.querySelector('.todo-list li label')?.textContent === 'Edited in Nautilus'")
     s.click(".todo-list .toggle")
     s.wait("document.querySelector('.todo-list .toggle').checked")
-    s.call("POST", "/refresh", {})
-    s.wait("document.querySelector('.todo-list .toggle')?.checked && document.querySelector('.todo-list label').textContent === 'Edited in Nautilus'")
+    if persist:
+        s.call("POST", "/refresh", {})
+        s.wait("document.querySelector('.todo-list .toggle')?.checked && document.querySelector('.todo-list li label')?.textContent === 'Edited in Nautilus'")
     s.click("a[href='#/completed']")
     s.wait("location.hash === '#/completed' && document.querySelectorAll('.todo-list li').length === 1")
-    print("PASS public React TodoMVC: created, edited, completed, reloaded and filtered a task", flush=True)
+    s.click(".clear-completed")
+    s.wait("document.querySelectorAll('.todo-list li').length === 0")
+    print(f"PASS {url}: created, edited, completed, filtered and deleted a task; reload tested={persist}", flush=True)
 
 
 def wikipedia(s):
@@ -156,11 +163,11 @@ def wikipedia(s):
     s.wait("location.hostname.endsWith('wikipedia.org') && location.pathname.startsWith('/wiki/') && !!document.querySelector('#firstHeading')")
     title = s.js("return document.querySelector('#firstHeading').textContent.trim()")
     assert "nautilus" in title.lower(), title
-    link = "#mw-content-text p a[href^='/wiki/']:not([href*=':']), #mw-content-text p a[href^='./']:not([href*=':'])"
-    before = s.js("return location.href")
+    link = "#mw-content-text p a[href$='/Cephalopod'], #mw-content-text p a[title='Cephalopod']"
+    target = s.js("return document.querySelector(arguments[0]).href.split('#')[0]", link)
     s.click(link)
-    s.wait("!!document.querySelector('#firstHeading')")
-    assert s.js("return location.href.split('#')[0]") != before.split("#")[0]
+    s.wait("location.href.split('#')[0] === " + json.dumps(target) + " && !!document.querySelector('#firstHeading')")
+    assert 'cephalopod' in s.js("return document.querySelector('#firstHeading').textContent.toLowerCase()")
     print(f"PASS public Wikipedia: searched for Nautilus, opened {title!r}, followed an article link", flush=True)
 
 
@@ -178,7 +185,9 @@ def main():
             if not options.upstream:
                 s.wait("document.title === 'Наутилус' && !!document.querySelector('form[role=search]')")
             for name, run in [("fixture", lambda: local_app(s, base)),
-                              ("TodoMVC", lambda: todomvc(s)), ("Wikipedia", lambda: wikipedia(s))]:
+                              ("React", lambda: todomvc(s, "https://todomvc.com/examples/react/dist/", False)),
+                              ("TodoMVC persistence", lambda: todomvc(s, "https://demo.playwright.dev/todomvc/", True)),
+                              ("Wikipedia", lambda: wikipedia(s))]:
                 if options.public_only and name == "fixture":
                     continue
                 try:

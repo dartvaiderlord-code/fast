@@ -23,11 +23,13 @@ if not ENGINE.exists():
 if git("rev-parse", "HEAD") != REVISION:
     raise SystemExit(f"Expected Servo {REVISION} in {ENGINE}")
 patch = ROOT / "browser/desktop.patch"
-if patch.exists():
-    cmd = ["git", "-C", str(ENGINE), "apply", "--whitespace=nowarn"]
-    applied = subprocess.run(cmd + ["--reverse", "--check", str(patch)], capture_output=True)
-    if applied.returncode:
-        subprocess.run(cmd + [str(patch)], check=True)
+# Git applies against normalized index blobs so Windows checkout EOL settings
+# cannot change patch context. --index also rejects unrelated worktree edits.
+data = patch.read_bytes().replace(b"\r\n", b"\n")
+cmd = ["git", "-C", str(ENGINE), "apply", "--index", "--whitespace=nowarn"]
+applied = subprocess.run(cmd + ["--reverse", "--check"], input=data, capture_output=True)
+if applied.returncode:
+    subprocess.run(cmd, input=data, check=True)
 for path in (ROOT / "browser/files").rglob("*"):
     if path.is_file():
         dest = ENGINE / path.relative_to(ROOT / "browser/files")

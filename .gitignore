@@ -3,3 +3,4 @@
 /dist/
 /Nautilus-windows-x64.zip
 /SHA256SUMS.txt
+__pycache__/
