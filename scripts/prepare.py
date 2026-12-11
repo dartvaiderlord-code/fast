@@ -5,7 +5,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / "engine"
-REVISION = "4e136d8ef31b7c4748fbfac606ca463f3efd7537"
+REVISION = "d3c09dcb1e33f1106af961a2bb2e9db953b1edf8"
 
 
 def git(*args):
@@ -21,7 +21,7 @@ if not ENGINE.exists():
     git("fetch", "--filter=blob:none", "--depth=1", "origin", REVISION)
     git("checkout", "--detach", "FETCH_HEAD")
 if git("rev-parse", "HEAD") != REVISION:
-    raise SystemExit(f"Expected Servo {REVISION} in {ENGINE}")
+    raise SystemExit(f"Expected Servo {REVISION} in {ENGINE}. Move the previous engine checkout aside and run again.")
 patch = ROOT / "browser/desktop.patch"
 # Git applies against normalized index blobs so Windows checkout EOL settings
 # cannot change patch context. --index also rejects unrelated worktree edits.

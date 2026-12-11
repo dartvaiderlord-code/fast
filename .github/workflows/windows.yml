@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: servo/servo
-          ref: 4e136d8ef31b7c4748fbfac606ca463f3efd7537
+          ref: d3c09dcb1e33f1106af961a2bb2e9db953b1edf8
           path: engine
           sparse-checkout: |
             components
@@ -57,6 +57,7 @@ jobs:
           $hash = (Get-FileHash Nautilus-windows-x64.zip).Hash.ToLowerInvariant()
           "$hash  Nautilus-windows-x64.zip" | Set-Content SHA256SUMS.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
+        id: package
         with:
           name: Nautilus-windows-x64
           path: |
@@ -65,4 +66,5 @@ jobs:
       - name: Measure engine memory modes
         run: python tests/nautilus/memory.py dist/Nautilus.exe
       - name: Exercise browser and sites
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: python tests/nautilus/web.py dist/Nautilus.exe

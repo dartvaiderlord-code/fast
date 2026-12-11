@@ -2,4 +2,8 @@
 <style>form { display:grid;max-width:22em;gap:.5em }</style>
 <form><label>Note <input id="name" required></label><button>Save</button></form>
 <output></output><p><a id="details" href="details.html">Details</a></p>
+<button id="options" popovertarget="panel">Options</button>
+<div id="panel" popover><button id="hide" popovertarget="panel" popovertargetaction="hide">Done</button></div>
+<button id="confirm" onclick="document.querySelector('dialog').showModal()">Confirm</button>
+<dialog><form method="dialog"><button id="accept" value="accepted">Accept</button></form></dialog>
 <script type="module" src="notebook.js"></script>

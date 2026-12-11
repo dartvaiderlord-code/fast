@@ -57,7 +57,7 @@ impl Mode {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
         prefs.network_http_cache_size = http_weight;
         prefs.session_history_max_length = history_depth;
-        prefs.layout_threads = layout.min(cores) as i64;
+        prefs.layout_threads = layout.min(cores);
         prefs.thread_pool_workers_max = render.min(cores);
         prefs.thread_pool_webrender_workers_max = render.min(cores);
         prefs.thread_pool_async_runtime_workers_max = network.min(cores);

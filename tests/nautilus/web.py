@@ -122,9 +122,18 @@ def fixture():
 def local_app(s, base):
     s.go(base + "/")
     s.wait("document.body.dataset.ready === 'yes'")
+    assert s.js("return document.querySelector('#name').matches(':required:invalid')")
     s.type("#name", "Nautilus 42")
-    s.click("button")
+    s.click("form button")
     s.wait("document.querySelector('output').textContent === 'Nautilus 42 / 42'")
+    s.click("#options")
+    s.wait("document.querySelector('#panel').matches(':popover-open')")
+    s.click("#hide")
+    s.wait("!document.querySelector('#panel').matches(':popover-open')")
+    s.click("#confirm")
+    s.wait("document.querySelector('dialog').matches(':modal')")
+    s.click("#accept")
+    s.wait("!document.querySelector('dialog').open && document.querySelector('dialog').returnValue === 'accepted'")
     assert s.js("return getComputedStyle(document.querySelector('form')).display") == "grid"
     s.call("POST", "/refresh", {})
     s.wait("document.querySelector('output').textContent === 'Nautilus 42 / 42'")
@@ -132,7 +141,7 @@ def local_app(s, base):
     s.wait("location.pathname === '/details.html' && document.title === 'Details'")
     s.call("POST", "/back", {})
     s.wait("document.querySelector('output')?.textContent === 'Nautilus 42 / 42'")
-    print("PASS local form, CSS Grid, fetch, WebAssembly, ES module, worker, IndexedDB, refresh and Back", flush=True)
+    print("PASS local form, popover, modal dialog, CSS Grid, fetch, WebAssembly, ES module, worker, IndexedDB, refresh and Back", flush=True)
 
 
 def todomvc(s, url, persist):
