@@ -177,6 +177,18 @@ index c5ca178e8..61f9cd1fb 100644
  mod devtools;
  mod disk_cache;
  pub mod embedder;
+diff --git a/components/paint/lib.rs b/components/paint/lib.rs
+index 80698f4fd..1f919c113 100644
+--- a/components/paint/lib.rs
++++ b/components/paint/lib.rs
+@@ -33,6 +33,7 @@ mod web_content_animation;
+ #[cfg(feature = "webgl")]
+ mod webrender_external_images;
+ mod webview_renderer;
++mod wheel;
+ 
+ /// Data used to initialize the `Paint` subsystem.
+ pub struct InitialPaintState {
 diff --git a/components/paint/paint.rs b/components/paint/paint.rs
 index d8c298c7c..fdd7ecb6e 100644
 --- a/components/paint/paint.rs
@@ -209,7 +221,7 @@ index d8c298c7c..fdd7ecb6e 100644
          if self.shutdown_state() != ShutdownState::NotShuttingDown {
              return;
 diff --git a/components/paint/painter.rs b/components/paint/painter.rs
-index 4a4ba1141..3fda014d1 100644
+index 4a4ba1141..8b1a4122d 100644
 --- a/components/paint/painter.rs
 +++ b/components/paint/painter.rs
 @@ -230,6 +230,13 @@ impl Painter {
@@ -240,18 +252,19 @@ index 4a4ba1141..3fda014d1 100644
                  enable_dithering: true,
                  clear_color,
                  upload_method,
-@@ -443,7 +457,9 @@ impl Painter {
-         // the scene no longer needs to be repainted.
-         self.needs_repaint.set(RepaintReason::empty());
- 
--        if !notified_refresh_driver_observers {
-+        // A frame at the scroll limit may produce no WebRender transaction.
-+        // Keep ticking until the wheel settles, even at a document boundary.
-+        if !notified_refresh_driver_observers || self.webview_renderers.values().any(|v| v.wheel_active()) {
-             self.set_needs_repaint(RepaintReason::FrameStart);
+@@ -379,7 +393,10 @@ impl Painter {
+             return false;
          }
  
-@@ -1002,6 +1018,7 @@ impl Painter {
+-        !self.refresh_driver.wait_to_paint()
++        // Never hold a completed interactive frame behind a slower CSS timer.
++        !self.refresh_driver.wait_to_paint() ||
++            (repaint_reason.contains(RepaintReason::NewWebRenderFrame) &&
++                servo_config::nautilus::pacing::boosted())
+     }
+ 
+     /// Returns true if any animation callbacks (ie `requestAnimationFrame`) are waiting for a response.
+@@ -1002,6 +1019,7 @@ impl Painter {
          let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
              return;
          };
@@ -259,11 +272,81 @@ index 4a4ba1141..3fda014d1 100644
          let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
          let did_pinch_zoom = pinch_zoom_result == PinchZoomResult::DidPinchZoom;
          self.maybe_send_scroll_and_dynamic_property_updates_transaction(
+@@ -1573,6 +1591,7 @@ impl Painter {
+         if self.needs_repaint() {
+             self.webview_renderers
+                 .values()
++                .filter(|renderer| !renderer.hidden())
+                 .map(|webview_renderer| webview_renderer.id)
+                 .collect()
+         } else {
+diff --git a/components/paint/refresh_driver.rs b/components/paint/refresh_driver.rs
+index 03512b9bf..0303a380b 100644
+--- a/components/paint/refresh_driver.rs
++++ b/components/paint/refresh_driver.rs
+@@ -27,6 +27,8 @@ pub(crate) struct BaseRefreshDriver {
+     /// Whether or not the [`BaseRefreshDriver`] is waiting for a frame. Once the [`RefreshDriver`]
+     /// informs the base that a frame start happened, this becomes false.
+     waiting_for_frame: Arc<AtomicBool>,
++    wheel_timer: Rc<TimerRefreshDriver>,
++    wheel_queued: Arc<AtomicBool>,
+     /// An [`EventLooperWaker`] which alerts the main UI event loop when a frame start occurs.
+     event_loop_waker: Box<dyn EventLoopWaker>,
+     /// A list of internal observers that watch for frame starts.
+@@ -45,12 +47,29 @@ impl BaseRefreshDriver {
+         let refresh_driver = refresh_driver.unwrap_or_else(|| (**timer_refresh_driver).clone());
+         Self {
+             waiting_for_frame: Arc::new(AtomicBool::new(false)),
++            wheel_timer: (**timer_refresh_driver).clone(),
++            wheel_queued: Default::default(),
+             event_loop_waker,
+             observers: Default::default(),
+             refresh_driver,
+         }
+     }
+ 
++    // A wheel tick wakes the normal update pass. It never asks for a
++    // repaint on its own. WebRender will do that only if something moved.
++    pub(crate) fn request_wheel_frame(&self, due: std::time::Instant) {
++        if self.wheel_queued.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        let queued = self.wheel_queued.clone();
++        let waker = self.event_loop_waker.clone_box();
++        self.wheel_timer.queue_timer(due.saturating_duration_since(std::time::Instant::now()),
++            Box::new(move || {
++                queued.store(false, Ordering::Release);
++                waker.wake();
++            }));
++    }
++
+     pub(crate) fn add_observer(&self, observer: Rc<dyn RefreshDriverObserver>) {
+         let mut observers = self.observers.borrow_mut();
+         observers.push(observer);
+@@ -256,8 +275,8 @@ impl TimerRefreshDriver {
+ 
+ impl RefreshDriver for TimerRefreshDriver {
+     fn observe_next_frame(&self, new_start_frame_callback: Box<dyn Fn() + Send + 'static>) {
+-        const FRAME_DURATION: Duration = Duration::from_millis(1000 / 120);
+-        self.queue_timer(FRAME_DURATION, new_start_frame_callback);
++        let delay = servo_config::nautilus::pacing::interval(servo_config::nautilus::pacing::boosted());
++        self.queue_timer(delay, new_start_frame_callback);
+     }
+ }
+ 
 diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
-index dec67be85..291cfd177 100644
+index dec67be85..7f51fcfd1 100644
 --- a/components/paint/webview_renderer.rs
 +++ b/components/paint/webview_renderer.rs
-@@ -100,6 +100,7 @@ pub(crate) struct WebViewRenderer {
+@@ -36,6 +36,7 @@ use webrender_api::{DocumentId, ExternalScrollId, PropertyBindingKey, ScrollLoca
+ 
+ use crate::paint::RepaintReason;
+ use crate::painter::Painter;
++use crate::wheel::WheelMotion;
+ use crate::pinch_zoom::PinchZoom;
+ use crate::pipeline_details::PipelineDetails;
+ use crate::refresh_driver::BaseRefreshDriver;
+@@ -100,6 +101,7 @@ pub(crate) struct WebViewRenderer {
      pub pipelines: FxHashMap<PipelineId, PipelineDetails>,
      /// Pending scroll/zoom events.
      pending_scroll_zoom_events: Vec<ScrollZoomEvent>,
@@ -271,7 +354,7 @@ index dec67be85..291cfd177 100644
      /// A map of pending wheel events. These are events that have been sent to script,
      /// but are waiting for processing. When they are handled by script, they may trigger
      /// scroll events depending on whether `preventDefault()` was called on the event.
-@@ -159,6 +160,7 @@ impl WebViewRenderer {
+@@ -159,6 +161,7 @@ impl WebViewRenderer {
              pipelines: Default::default(),
              touch_handler: TouchHandler::new(webview_id),
              pending_scroll_zoom_events: Default::default(),
@@ -279,7 +362,16 @@ index dec67be85..291cfd177 100644
              pending_wheel_events: Default::default(),
              page_zoom: DEFAULT_PAGE_ZOOM,
              pinch_zoom: PinchZoom::new(rect),
-@@ -201,6 +203,7 @@ impl WebViewRenderer {
+@@ -183,7 +186,7 @@ impl WebViewRenderer {
+     }
+ 
+     pub(crate) fn animation_callbacks_running(&self) -> bool {
+-        self.pipelines
++        !self.hidden && self.pipelines
+             .values()
+             .any(PipelineDetails::animation_callbacks_running)
+     }
+@@ -201,6 +204,7 @@ impl WebViewRenderer {
      /// Set whether this [`WebViewRenderer`] is in the hidden state or not. Return `true` if the
      /// value changed or `false` otherwise.
      pub(crate) fn set_hidden(&mut self, new_value: bool) -> bool {
@@ -287,7 +379,7 @@ index dec67be85..291cfd177 100644
          let old_value = std::mem::replace(&mut self.hidden, new_value);
          if new_value == old_value {
              return false;
-@@ -257,6 +260,7 @@ impl WebViewRenderer {
+@@ -257,6 +261,7 @@ impl WebViewRenderer {
          let old_pipeline_id = self.root_pipeline_id.replace(pipeline_id);
  
          if old_pipeline_id != self.root_pipeline_id {
@@ -295,17 +387,21 @@ index dec67be85..291cfd177 100644
              debug!(
                  "Updating webview ({:?}) from pipeline {:?} to {:?}",
                  3, old_pipeline_id, self.root_pipeline_id
-@@ -483,6 +487,9 @@ impl WebViewRenderer {
+@@ -483,6 +488,13 @@ impl WebViewRenderer {
          repaint_reason: &Cell<RepaintReason>,
          event_and_id: InputEventAndId,
      ) -> bool {
++        if matches!(&event_and_id.event, InputEvent::Wheel(_) | InputEvent::MouseButton(_) |
++            InputEvent::Touch(_) | InputEvent::Keyboard(_) | InputEvent::Ime(_)) {
++            servo_config::nautilus::pacing::boost();
++        }
 +        if matches!(&event_and_id.event, InputEvent::MouseButton(_) | InputEvent::Touch(_)) {
 +            self.cancel_wheel();
 +        }
          if let InputEvent::Touch(touch_event) = event_and_id.event {
              return self.on_touch_event(render_api, repaint_reason, touch_event, event_and_id.id);
          }
-@@ -782,7 +789,31 @@ impl WebViewRenderer {
+@@ -782,7 +794,38 @@ impl WebViewRenderer {
          }
      }
  
@@ -315,116 +411,73 @@ index dec67be85..291cfd177 100644
 +    }
 +
 +    pub(crate) fn cancel_wheel(&mut self) {
-+        self.wheel_motion.remaining = DeviceVector2D::zero();
++        self.wheel_motion.stop();
 +        self.pending_wheel_events.clear();
 +    }
 +
-+    pub(crate) fn wheel_active(&self) -> bool {
-+        self.wheel_motion.last_frame.is_some()
-+    }
-+
-+    fn advance_wheel(&mut self) -> bool {
-+        let point = self.wheel_motion.point;
-+        let delta = self.wheel_motion.advance(servo_config::nautilus::current().smooth);
-+        if delta != DeviceVector2D::zero() {
-+            self.on_scroll_window_event(Scroll::Delta(delta.into()), point, ScrollType::InputEvents);
++    fn sample_wheel(&mut self) {
++        if !self.wheel_motion.active() {
++            return;
 +        }
-+        self.wheel_motion.last_frame.is_some()
++        let now = std::time::Instant::now();
++        if let Some(due) = self.wheel_motion.deadline() && now < due {
++            // A previous gesture's queued timer can expire before this one.
++            self.refresh_driver.request_wheel_frame(due);
++            return;
++        }
++        let delta = self.wheel_motion.sample(
++            now, servo_config::nautilus::pacing::interval(true), servo_config::nautilus::current().smooth,
++        );
++        if delta != DeviceVector2D::zero() {
++            self.on_scroll_window_event(
++                Scroll::Delta(delta.into()), self.wheel_motion.point, ScrollType::InputEvents,
++            );
++        }
 +    }
 +
      pub(crate) fn notify_scroll_event(&mut self, scroll: Scroll, point: WebViewPoint) {
-+        self.wheel_motion.remaining = DeviceVector2D::zero();
++        self.wheel_motion.stop();
          let point = point.as_device_point(self.device_pixels_per_page_pixel());
          self.on_scroll_window_event(scroll, point, ScrollType::InputEvents);
      }
-@@ -1205,7 +1236,19 @@ impl WebViewRenderer {
+@@ -811,6 +854,9 @@ impl WebViewRenderer {
+         &mut self,
+         render_api: &RenderApi,
+     ) -> (PinchZoomResult, Option<ScrollResult>) {
++        // Submit the new offset BEFORE the WebRender transaction. A render
++        // callback belongs to the frame that has already been built.
++        self.sample_wheel();
+         if self.pending_scroll_zoom_events.is_empty() {
+             return (PinchZoomResult::DidNotPinchZoom, None);
+         }
+@@ -886,6 +932,12 @@ impl WebViewRenderer {
+             );
+         } else {
+             self.touch_handler.stop_fling_if_needed();
++            if self.pinch_zoom.zoom_factor().0 <= 1.0 {
++                self.wheel_motion.stop();
++            }
++        }
++        if let Some(due) = self.wheel_motion.deadline() {
++            self.refresh_driver.request_wheel_frame(due);
+         }
+ 
+         // Additionally notify pinch zoom update to the script.
+@@ -1205,7 +1257,13 @@ impl WebViewRenderer {
              // A scroll delta for a wheel event is the inverse of the wheel delta.
              let scroll_delta =
                  DeviceVector2D::new(-wheel_event.delta.x as f32, -wheel_event.delta.y as f32);
 -            self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
-+            if wheel_event.discrete && servo_config::nautilus::current().smooth && !self.hidden {
++            let options = servo_config::nautilus::current();
++            if wheel_event.discrete && options.smooth && !self.hidden {
 +                let point = wheel_event.point.as_device_point(self.device_pixels_per_page_pixel());
-+                let (first, start) = self.wheel_motion.push(scroll_delta, point);
-+                // Dispatch part of the step immediately, after DOM cancellation but
-+                // before waiting for the refresh driver or the next GL frame.
-+                self.on_scroll_window_event(Scroll::Delta(first.into()), point, ScrollType::InputEvents);
-+                if start {
-+                    self.refresh_driver.add_observer(Rc::new(WheelFrames(self.id)));
-+                }
-+                repaint_reason.set(repaint_reason.get().union(RepaintReason::StartedFlinging));
++                self.wheel_motion.push(scroll_delta, point, options.analog);
 +            } else {
 +                self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
 +            }
          }
      }
  
-@@ -1286,3 +1329,66 @@ impl WebViewRenderer {
- 
- #[derive(Clone, Copy, Debug, PartialEq)]
- pub struct UnknownWebView(pub WebViewId);
-+
-+struct WheelFrames(WebViewId);
-+
-+impl crate::refresh_driver::RefreshDriverObserver for WheelFrames {
-+    fn frame_started(&self, painter: &mut Painter) -> bool {
-+        painter.webview_renderer_mut(self.0).is_some_and(WebViewRenderer::advance_wheel)
-+    }
-+}
-+
-+// A single target with exponential decay, evaluated on the real frame
-+// clock. Never replay old notches after a slow frame or on direction change.
-+#[derive(Default)]
-+struct WheelMotion {
-+    remaining: DeviceVector2D,
-+    velocity: DeviceVector2D,
-+    analog: bool,
-+    point: DevicePoint,
-+    last_frame: Option<std::time::Instant>,
-+}
-+
-+impl WheelMotion {
-+    fn push(&mut self, delta: DeviceVector2D, point: DevicePoint) -> (DeviceVector2D, bool) {
-+        let start = self.last_frame.is_none();
-+        let analog = servo_config::nautilus::current().analog;
-+        if self.analog != analog || (self.point - point).length() > 32.0 || self.remaining.dot(delta) <= 0.0 {
-+            self.analog = analog;
-+            self.velocity = DeviceVector2D::zero();
-+            self.remaining = DeviceVector2D::zero();
-+            self.last_frame = Some(std::time::Instant::now());
-+        }
-+        self.point = point;
-+        let first = delta * if self.analog { 0.08 } else { 0.16 };
-+        self.remaining += delta - first;
-+        (first, start)
-+    }
-+
-+    fn advance(&mut self, smooth: bool) -> DeviceVector2D {
-+        let now = std::time::Instant::now();
-+        let Some(last) = self.last_frame.replace(now) else {
-+            self.last_frame = None;
-+            return DeviceVector2D::zero();
-+        };
-+        let dt = now.duration_since(last).as_secs_f32();
-+        let before = self.remaining;
-+        if self.analog && before != DeviceVector2D::zero() {
-+            // Critically damped spring. Integrate exactly over real frame time,
-+            // preserving velocity between notches without overshooting the target.
-+            let omega = 31.0;
-+            let decay = (-omega * dt).exp();
-+            let slope = before * omega - self.velocity;
-+            self.remaining = (before + slope * dt) * decay;
-+            self.velocity = (self.velocity + slope * (omega * dt)) * decay;
-+        } else {
-+            self.remaining = before * (-dt / 0.040).exp();
-+        }
-+        if !smooth || self.remaining.length() < 0.8 || dt > 0.2 {
-+            self.velocity = DeviceVector2D::zero();
-+            self.remaining = DeviceVector2D::zero();
-+            self.last_frame = None;
-+        }
-+        before - self.remaining
-+    }
-+}
 diff --git a/components/script/dom/document/document.rs b/components/script/dom/document/document.rs
 index d8df9ba0c..17a056b05 100644
 --- a/components/script/dom/document/document.rs
@@ -605,6 +658,18 @@ index 7b5d85030..56e10f88a 100644
              local_name!("style") => self.update_style_attribute(cx, attr, mutation),
              local_name!("id") => {
                  // https://dom.spec.whatwg.org/#ref-for-concept-element-attributes-change-ext%E2%91%A2
+diff --git a/components/script/dom/html/embedded_content/htmlmediaelement.rs b/components/script/dom/html/embedded_content/htmlmediaelement.rs
+index ad79211ec..7afd9ec31 100644
+--- a/components/script/dom/html/embedded_content/htmlmediaelement.rs
++++ b/components/script/dom/html/embedded_content/htmlmediaelement.rs
+@@ -2806,6 +2806,7 @@ impl HTMLMediaElement {
+     }
+ 
+     fn playback_video_frame_updated(&self, no_gc: &NoGC) {
++        servo_config::nautilus::pacing::boost();
+         let Some(video_element) = self.downcast::<HTMLVideoElement>() else {
+             return;
+         };
 diff --git a/components/script/dom/html/form_controls/htmlformelement.rs b/components/script/dom/html/form_controls/htmlformelement.rs
 index c329db9ba..a2a38aec8 100644
 --- a/components/script/dom/html/form_controls/htmlformelement.rs
@@ -1181,7 +1246,7 @@ index 09a71d34f..4ed22d469 100644
              res.compile().unwrap();
          }
 diff --git a/ports/servoshell/desktop/app.rs b/ports/servoshell/desktop/app.rs
-index 45ae22d45..e8350fcf5 100644
+index 45ae22d45..9263a6f3c 100644
 --- a/ports/servoshell/desktop/app.rs
 +++ b/ports/servoshell/desktop/app.rs
 @@ -46,6 +46,7 @@ pub struct App {
@@ -1238,8 +1303,96 @@ index 45ae22d45..e8350fcf5 100644
          self.state = AppState::Running(running_state);
      }
  
+@@ -218,8 +228,6 @@ impl ApplicationHandler<AppEvent> for App {
+         if !self.pump_servo_event_loop(event_loop.into()) {
+             event_loop.exit();
+         }
+-        // Block until the window gets an event
+-        event_loop.set_control_flow(ControlFlow::Wait);
+     }
+ 
+     fn user_event(&mut self, event_loop: &ActiveEventLoop, app_event: AppEvent) {
+@@ -228,7 +236,8 @@ impl ApplicationHandler<AppEvent> for App {
+         };
+ 
+         match app_event {
+-            AppEvent::Waker => (),
++            // Clear before draining to allow concurrent work to post the next wake.
++            AppEvent::Waker(pending) => pending.store(false, std::sync::atomic::Ordering::Release),
+             AppEvent::Accessibility(ref event) => {
+                 if let Some(window) =
+                     state.window(ServoShellWindowId::from(u64::from(event.window_id))) &&
+@@ -252,8 +261,15 @@ impl ApplicationHandler<AppEvent> for App {
+             event_loop.exit();
+         }
+ 
+-        // Block until the window gets an event
+-        event_loop.set_control_flow(ControlFlow::Wait);
++    }
++
++    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
++        let AppState::Running(state) = &self.state else { return; };
++        let now = Instant::now();
++        let next = state.windows().iter()
++            .filter_map(|window| window.platform_window().as_headed_window()?.next_redraw(now))
++            .min();
++        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+     }
+ 
+     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+diff --git a/ports/servoshell/desktop/event_loop.rs b/ports/servoshell/desktop/event_loop.rs
+index 9051c80f6..5440cb266 100644
+--- a/ports/servoshell/desktop/event_loop.rs
++++ b/ports/servoshell/desktop/event_loop.rs
+@@ -4,6 +4,7 @@
+ 
+ //! An event loop implementation that works in headless mode.
+ 
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Condvar, Mutex};
+ use std::task::Wake;
+ use std::time;
+@@ -21,7 +22,7 @@ use crate::window::ServoShellWindowId;
+ #[derive(Debug)]
+ pub enum AppEvent {
+     /// Another process or thread has kicked the OS event loop with EventLoopWaker.
+-    Waker,
++    Waker(Arc<AtomicBool>),
+     Accessibility(egui_winit::accesskit_winit::Event),
+     RequestRepaint(ServoShellWindowId),
+     #[cfg(feature = "gamepad")]
+@@ -92,20 +93,26 @@ impl ServoShellEventLoop {
+ 
+ #[derive(Clone)]
+ struct HeadedEventLoopWaker {
++    pending: Arc<AtomicBool>,
+     proxy: Arc<Mutex<EventLoopProxy<AppEvent>>>,
+ }
+ 
+ impl HeadedEventLoopWaker {
+     fn new(event_loop: &EventLoop<AppEvent>) -> HeadedEventLoopWaker {
+         let proxy = Arc::new(Mutex::new(event_loop.create_proxy()));
+-        HeadedEventLoopWaker { proxy }
++        HeadedEventLoopWaker { proxy, pending: Default::default() }
+     }
+ }
+ 
+ impl EventLoopWaker for HeadedEventLoopWaker {
+     fn wake(&self) {
+-        // Kick the OS event loop awake.
+-        if let Err(err) = self.proxy.lock().unwrap().send_event(AppEvent::Waker) {
++        // Servo drains its queues in one pass, even if many tasks sent
++        // messages. One outstanding OS wake is sufficient for all producers.
++        if self.pending.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        if let Err(err) = self.proxy.lock().unwrap().send_event(AppEvent::Waker(self.pending.clone())) {
++            self.pending.store(false, Ordering::Release);
+             warn!("Failed to wake up event loop ({}).", err);
+         }
+     }
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
-index a8a5a481c..2aec21a32 100644
+index a8a5a481c..fd0e7810d 100644
 --- a/ports/servoshell/desktop/gui.rs
 +++ b/ports/servoshell/desktop/gui.rs
 @@ -25,8 +25,7 @@ use dpi::PhysicalSize;
@@ -1287,7 +1440,11 @@ index a8a5a481c..2aec21a32 100644
  
  pub struct ActiveTooltip {
      id: EmbedderControlId,
-@@ -76,12 +88,22 @@ pub struct Gui {
+@@ -73,15 +85,26 @@ pub struct ActiveTooltip {
+ pub struct Gui {
+     rendering_context: Rc<OffscreenRenderingContext>,
+     context: EguiGlow,
++    chrome_delay: Arc<std::sync::Mutex<Duration>>,
      toolbar_height: Length<f32, DeviceIndependentPixel>,
  
      location: String,
@@ -1310,7 +1467,7 @@ index a8a5a481c..2aec21a32 100644
  
      /// The text to display in the status bar on the bottom of the window.
      status_text: Option<String>,
-@@ -254,8 +276,26 @@ impl Gui {
+@@ -254,8 +277,33 @@ impl Gui {
              false,
          );
  
@@ -1321,6 +1478,13 @@ index a8a5a481c..2aec21a32 100644
 +        servo::browser_settings::downloads::initialize(
 +            dirs::download_dir().or_else(||dirs::home_dir().map(|p|p.join("Downloads")))
 +        );
++        let chrome_delay = Arc::new(std::sync::Mutex::new(Duration::MAX));
++        let requested = chrome_delay.clone();
++        context.egui_ctx.set_request_repaint_callback(move |info| {
++            if let Ok(mut delay) = requested.lock() {
++                *delay = (*delay).min(info.delay);
++            }
++        });
 +        context.egui_ctx.set_theme(egui::Theme::Dark);
 +        context.egui_ctx.all_styles_mut(|style| {
 +            style.visuals = egui::Visuals::dark();
@@ -1339,9 +1503,11 @@ index a8a5a481c..2aec21a32 100644
  
          context
              .egui_winit
-@@ -280,9 +320,19 @@ impl Gui {
+@@ -279,10 +327,21 @@ impl Gui {
+         Self {
              rendering_context,
              context,
++            chrome_delay,
              toolbar_height: Default::default(),
 -            location: initial_url.to_string(),
 +            location: Self::display_address(&initial_url),
@@ -1360,7 +1526,7 @@ index a8a5a481c..2aec21a32 100644
              status_text: None,
              tooltip: None,
              can_go_back: false,
-@@ -304,6 +354,36 @@ impl Gui {
+@@ -304,6 +363,36 @@ impl Gui {
          self.webview_widget_focused = focused;
      }
  
@@ -1397,7 +1563,7 @@ index a8a5a481c..2aec21a32 100644
      pub(crate) fn on_window_event(
          &mut self,
          winit_window: &Window,
-@@ -326,95 +406,72 @@ impl Gui {
+@@ -326,95 +415,72 @@ impl Gui {
          position.y < self.toolbar_height.get()
      }
  
@@ -1550,7 +1716,7 @@ index a8a5a481c..2aec21a32 100644
      }
  
      /// Update the user interface, but do not paint the updated state.
-@@ -427,6 +484,17 @@ impl Gui {
+@@ -427,6 +493,17 @@ impl Gui {
          self.rendering_context
              .make_current()
              .expect("Could not make RenderingContext current");
@@ -1568,9 +1734,12 @@ index a8a5a481c..2aec21a32 100644
          let Self {
              rendering_context,
              context,
-@@ -439,197 +507,147 @@ impl Gui {
+@@ -438,198 +515,150 @@ impl Gui {
+         } = self;
  
          let winit_window = headed_window.winit_window();
++        let started = Instant::now();
++        if let Ok(mut delay) = self.chrome_delay.lock() { *delay = Duration::MAX; }
          context.run(winit_window, |ctx| {
 +            favicon_textures.retain(|id, _| window.webview_by_id(*id).is_some());
              load_pending_favicons(ctx, window, favicon_textures);
@@ -1784,7 +1953,7 @@ index a8a5a481c..2aec21a32 100644
 -                                        window.queue_user_interface_command(
 -                                            UserInterfaceCommand::Go(location.clone()),
 -                                        );
--                                    }
+                                     }
 -                                },
 -                            );
 -                        },
@@ -1807,7 +1976,7 @@ index a8a5a481c..2aec21a32 100644
 -                                            .map(|(_, favicon)| favicon)
 -                                            .copied();
 -                                        Self::browser_tab(ui, window, webview, favicon);
-                                     }
+-                                    }
 -
 -                                    let new_tab_button = ui.add(Gui::toolbar_button("+"));
 -                                    new_tab_button.widget_info(|| {
@@ -1889,7 +2058,7 @@ index a8a5a481c..2aec21a32 100644
                  *toolbar_height = Length::new(outer.response.rect.max.y);
              } else {
                  *toolbar_height = Length::default();
-@@ -669,7 +687,7 @@ impl Gui {
+@@ -669,7 +698,7 @@ impl Gui {
                  let tree_id_sent = webview
                      .accesskit_tree_id()
                      .is_none_or(|tree_id| self.sent_webview_accesskit_trees.contains(&tree_id));
@@ -1898,7 +2067,7 @@ index a8a5a481c..2aec21a32 100644
                  let panel = WebViewWidget::new(
                      webview.clone(),
                      scale_factor,
-@@ -686,12 +704,14 @@ impl Gui {
+@@ -686,12 +715,14 @@ impl Gui {
              }
  
              let size = Size2D::new(webview_rect.width(), webview_rect.height()) * scale_factor;
@@ -1913,7 +2082,7 @@ index a8a5a481c..2aec21a32 100644
                  webview.resize(PhysicalSize::new(size.width as u32, size.height as u32))
              }
  
-@@ -718,9 +738,18 @@ impl Gui {
+@@ -718,9 +749,18 @@ impl Gui {
                  .show(|ui| ui.add(Label::new(tooltip.text.clone()).extend()));
              }
  
@@ -1935,7 +2104,7 @@ index a8a5a481c..2aec21a32 100644
                  ctx.layer_painter(LayerId::background()).add(PaintCallback {
                      rect: webview_rect,
                      callback: Arc::new(CallbackFn::new(move |info, painter| {
-@@ -733,6 +762,50 @@ impl Gui {
+@@ -733,12 +773,59 @@ impl Gui {
                      })),
                  });
              }
@@ -1985,8 +2154,21 @@ index a8a5a481c..2aec21a32 100644
 +            }
          });
  
-         // If any egui widget requested a repaint, also request a repaint for our
-@@ -784,7 +857,7 @@ impl Gui {
+-        // If any egui widget requested a repaint, also request a repaint for our
+-        // containing window. This allows egui widget to animate on their own.
+-        if self.context.egui_ctx.has_requested_repaint() {
+-            window.set_needs_repaint();
++        // has_requested_repaint() is also true for a caret blink hundreds
++        // of ms in the future. Respect that delay instead of spinning at full speed.
++        if let Ok(delay) = self.chrome_delay.lock() {
++            let due = (*delay != Duration::MAX).then(|| {
++                started.checked_add((*delay).max(servo::browser_settings::pacing::interval(true)))
++            }).flatten();
++            headed_window.schedule_chrome(due);
+         }
+ 
+         let adapter = self
+@@ -784,7 +871,7 @@ impl Gui {
  
          let current_url_string = window
              .active_webview()
@@ -1995,7 +2177,7 @@ index a8a5a481c..2aec21a32 100644
          match current_url_string {
              Some(location) if location != self.location => {
                  self.location = location;
-@@ -806,6 +879,13 @@ impl Gui {
+@@ -806,6 +893,13 @@ impl Gui {
          // being reflected in the location bar.
          if status_changed {
              self.location_dirty = false;
@@ -2010,10 +2192,21 @@ index a8a5a481c..2aec21a32 100644
  
          status_changed
 diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
-index 336506242..8fc4e7d29 100644
+index 336506242..57c353bb6 100644
 --- a/ports/servoshell/desktop/headed_window.rs
 +++ b/ports/servoshell/desktop/headed_window.rs
-@@ -35,7 +35,9 @@ use winit::event::{
+@@ -10,10 +10,8 @@
+ use std::cell::{Cell, RefCell};
+ use std::collections::HashMap;
+ use std::rc::Rc;
+-use std::thread::{self, JoinHandle};
+ use std::time::{Duration, Instant};
+ 
+-use crossbeam_channel::{RecvTimeoutError, Sender};
+ use euclid::{Angle, Length, Point2D, Rect, Rotation3D, Scale, Size2D, UnknownUnit, Vector3D};
+ use keyboard_types::ShortcutMatcher;
+ use log::{debug, info};
+@@ -35,7 +33,9 @@ use winit::event::{
      ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
  };
  use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -2024,7 +2217,7 @@ index 336506242..8fc4e7d29 100644
  #[cfg(target_os = "linux")]
  use winit::platform::wayland::WindowAttributesExtWayland;
  #[cfg(any(target_os = "linux", target_os = "windows"))]
-@@ -57,10 +59,10 @@ use crate::prefs::ServoShellPreferences;
+@@ -57,73 +57,13 @@ use crate::prefs::ServoShellPreferences;
  use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
  use crate::window::{
      LINE_HEIGHT, LINE_WIDTH, MIN_WINDOW_INNER_SIZE, PlatformWindow, ServoShellWindow,
@@ -2037,7 +2230,70 @@ index 336506242..8fc4e7d29 100644
  
  pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
  
-@@ -167,6 +169,8 @@ pub struct HeadedWindow {
+-pub(crate) struct TooltipTimer {
+-    sender: Option<Sender<Option<Instant>>>,
+-    join_handle: Option<JoinHandle<()>>,
+-}
+-
+-impl TooltipTimer {
+-    fn new(proxy: EventLoopProxy<AppEvent>, window_id: ServoShellWindowId) -> Self {
+-        let (sender, receiver) = crossbeam_channel::unbounded::<Option<Instant>>();
+-        let join_handle = thread::Builder::new()
+-            .name(String::from("TooltipTimerThread"))
+-            .spawn(move || {
+-                let mut deadline: Option<Instant> = None;
+-                loop {
+-                    let msg = match deadline {
+-                        Some(at) => receiver.recv_deadline(at),
+-                        None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+-                    };
+-
+-                    match msg {
+-                        Ok(new_deadline) => deadline = new_deadline,
+-                        Err(RecvTimeoutError::Timeout) => {
+-                            deadline = None;
+-                            let _ = proxy.send_event(AppEvent::RequestRepaint(window_id));
+-                        },
+-                        Err(RecvTimeoutError::Disconnected) => return,
+-                    }
+-                }
+-            })
+-            .expect("Could not create tooltip timer");
+-
+-        Self {
+-            sender: Some(sender),
+-            join_handle: Some(join_handle),
+-        }
+-    }
+-
+-    fn schedule(&self, delay: Duration) {
+-        let Some(ref sender) = self.sender else {
+-            return;
+-        };
+-        let _ = sender.send(Some(Instant::now() + delay));
+-    }
+-
+-    fn cancel(&self) {
+-        let Some(ref sender) = self.sender else {
+-            return;
+-        };
+-        let _ = sender.send(None);
+-    }
+-}
+-
+-impl Drop for TooltipTimer {
+-    fn drop(&mut self) {
+-        let _ = self.sender.take();
+-        if let Some(join_handle) = self.join_handle.take() {
+-            let _ = join_handle.join();
+-        }
+-    }
+-}
+-
+ pub struct HeadedWindow {
+     /// The [`EventLoopProxy`] for this [`HeadedWindow`].
+     event_loop_proxy: EventLoopProxy<AppEvent>,
+@@ -167,9 +107,13 @@ pub struct HeadedWindow {
      /// if one is showing.
      visible_input_method: Cell<Option<EmbedderControlId>>,
      /// The position of the mouse cursor after the most recent `MouseMove` event.
@@ -2045,8 +2301,14 @@ index 336506242..8fc4e7d29 100644
 +    forwarded_command_key: Cell<Option<PhysicalKey>>,
      last_mouse_position: Cell<Option<Point2D<f32, DeviceIndependentPixel>>>,
  
-     tooltip_timer: TooltipTimer,
-@@ -206,7 +210,7 @@ impl HeadedWindow {
+-    tooltip_timer: TooltipTimer,
++    tooltip_due: Cell<Option<Instant>>,
++    chrome_due: Cell<Option<Instant>>,
++    minimized: Cell<bool>,
+ }
+ 
+ impl HeadedWindow {
+@@ -206,7 +150,7 @@ impl HeadedWindow {
  
          #[cfg(any(target_os = "linux", target_os = "windows"))]
          {
@@ -2055,16 +2317,64 @@ index 336506242..8fc4e7d29 100644
              winit_window.set_window_icon(Some(load_icon(icon_bytes)));
          }
  
-@@ -289,6 +293,8 @@ impl HeadedWindow {
+@@ -220,6 +164,8 @@ impl HeadedWindow {
+             .or_else(|| winit_window.available_monitors().nth(0))
+             .expect("No monitor detected");
+ 
++        servoshell_preferences.memory.active.configure_display(monitor.refresh_rate_millihertz());
++
+         let (screen_size, screen_scale) = servoshell_preferences.screen_size_override.map_or_else(
+             || (monitor.size(), winit_window.scale_factor()),
+             |size| (PhysicalSize::new(size.width, size.height), 1.0),
+@@ -262,11 +208,6 @@ impl HeadedWindow {
+             servoshell_preferences.device_pixel_ratio_override,
+         ));
+ 
+-        let tooltip_timer = TooltipTimer::new(
+-            event_loop_proxy.clone(),
+-            ServoShellWindowId::from(u64::from(winit_window.id())),
+-        );
+-
+         debug!("Created window {:?}", winit_window.id());
+         Rc::new(HeadedWindow {
+             event_loop_proxy,
+@@ -289,15 +230,82 @@ impl HeadedWindow {
              last_title: RefCell::new(String::from(INITIAL_WINDOW_TITLE)),
              dialogs: Default::default(),
              visible_input_method: Default::default(),
 +            scrollbar_capture: Cell::new(false),
 +            forwarded_command_key: Cell::new(None),
              last_mouse_position: Default::default(),
-             tooltip_timer,
+-            tooltip_timer,
++            tooltip_due: Cell::new(None),
++            chrome_due: Cell::new(None),
++            minimized: Cell::new(false),
          })
-@@ -298,6 +304,47 @@ impl HeadedWindow {
+     }
+ 
++    pub(crate) fn schedule_chrome(&self, due: Option<Instant>) {
++        self.chrome_due.set(due);
++    }
++
++    pub(crate) fn next_redraw(&self, now: Instant) -> Option<Instant> {
++        if self.minimized.get() { return None; }
++        let mut next = None;
++        let mut ready = false;
++        for timer in [&self.tooltip_due, &self.chrome_due] {
++            if let Some(at) = timer.get() {
++                if at <= now {
++                    timer.set(None);
++                    ready = true;
++                } else if next.is_none_or(|t| at < t) {
++                    next = Some(at);
++                }
++            }
++        }
++        if ready { self.winit_window.request_redraw(); }
++        next
++    }
++
+     pub(crate) fn winit_window(&self) -> &winit::window::Window {
          &self.winit_window
      }
  
@@ -2112,7 +2422,7 @@ index 336506242..8fc4e7d29 100644
      fn handle_keyboard_input(
          &self,
          state: Rc<RunningAppState>,
-@@ -320,6 +367,13 @@ impl HeadedWindow {
+@@ -320,6 +328,13 @@ impl HeadedWindow {
              xr_window_pose.handle_xr_translation(&keyboard_event);
          }
  
@@ -2126,7 +2436,7 @@ index 336506242..8fc4e7d29 100644
          let id = webview.notify_input_event(InputEvent::Keyboard(keyboard_event.clone()));
          self.pending_keyboard_events
              .borrow_mut()
-@@ -421,9 +475,6 @@ impl HeadedWindow {
+@@ -421,9 +436,6 @@ impl HeadedWindow {
  
          let mut handled = true;
          ShortcutMatcher::from_event(key_event.event.clone())
@@ -2136,7 +2446,7 @@ index 336506242..8fc4e7d29 100644
              .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::F9), || {
                  active_webview.capture_webrender();
              })
-@@ -475,30 +526,22 @@ impl HeadedWindow {
+@@ -475,30 +487,22 @@ impl HeadedWindow {
              .shortcut(CMD_OR_CONTROL, '8', || window.activate_webview_by_index(7))
              // Cmd/Ctrl 9 is a bit different in that it focuses the last tab instead of the 9th
              .shortcut(CMD_OR_CONTROL, '9', || {
@@ -2170,7 +2480,32 @@ index 336506242..8fc4e7d29 100644
              .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
              .otherwise(|| handled = false);
          handled
-@@ -612,6 +655,24 @@ impl HeadedWindow {
+@@ -588,6 +592,24 @@ impl HeadedWindow {
+         window: Rc<ServoShellWindow>,
+         event: WindowEvent,
+     ) {
++        // Minimize is different from losing keyboard focus. Keep visible
++        // windows alive, but let an iconified page use Servo's hidden-tab policy.
++        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Occluded(_)) {
++            let minimized = self.winit_window.is_minimized().unwrap_or(false);
++            if self.minimized.replace(minimized) != minimized &&
++                let Some(view) = window.active_webview() {
++                if minimized {
++                    view.hide();
++                } else {
++                    view.show();
++                    window.page_frame_ready();
++                    self.winit_window.request_redraw();
++                }
++            }
++        }
++        if self.minimized.get() && matches!(event, WindowEvent::RedrawRequested | WindowEvent::Resized(_)) {
++            return;
++        }
+         // Handle resize events first, so that any subsequent redrawing draws onto a buffer of the
+         // correct size.
+         let mut resized = false;
+@@ -612,6 +634,24 @@ impl HeadedWindow {
                  winit_position_to_euclid_point(position).to_f32() / self.hidpi_scale_factor(),
              ));
          }
@@ -2195,7 +2530,7 @@ index 336506242..8fc4e7d29 100644
          let should_forward_mouse_event_to_egui = || {
              // If a dialog is showing, it always captures all mouse events.
              if window
-@@ -667,7 +728,30 @@ impl HeadedWindow {
+@@ -667,7 +707,30 @@ impl HeadedWindow {
                  window.queue_user_interface_command(UserInterfaceCommand::Back);
                  consumed = true;
              },
@@ -2227,7 +2562,7 @@ index 336506242..8fc4e7d29 100644
                  // Keyboard events should go to the WebView unless some other GUI
                  // component has keyboard focus.
                  //
-@@ -679,6 +763,7 @@ impl HeadedWindow {
+@@ -679,6 +742,7 @@ impl HeadedWindow {
                      state.set_window_has_focus(window.clone(), *focused);
  
                      if !focused {
@@ -2235,7 +2570,24 @@ index 336506242..8fc4e7d29 100644
                          // If the window lost focus, update the gui so that if focus is in web
                          // contents the webview widget can surrender focus to avoid a crash in
                          // accesskit when on_window_event() is called below.
-@@ -712,14 +797,31 @@ impl HeadedWindow {
+@@ -695,7 +759,15 @@ impl HeadedWindow {
+                     .on_window_event(&self.winit_window, event);
+ 
+                 if response.repaint && *event != WindowEvent::RedrawRequested {
+-                    self.winit_window.request_redraw();
++                    if matches!(event, WindowEvent::CursorMoved { .. }) && !captured {
++                        // Coalesce high-rate pointer motion between display frames.
++                        let due = Instant::now() + servo::browser_settings::pacing::interval(true);
++                        if self.chrome_due.get().is_none_or(|at| due < at) {
++                            self.chrome_due.set(Some(due));
++                        }
++                    } else {
++                        self.winit_window.request_redraw();
++                    }
+                 }
+ 
+                 // All CursorMoved events, even when forwarded to the WebView, are also
+@@ -712,21 +784,38 @@ impl HeadedWindow {
              },
          }
  
@@ -2270,7 +2622,15 @@ index 336506242..8fc4e7d29 100644
                  WindowEvent::MouseInput { state, button, .. } => {
                      self.handle_mouse_button_event(&webview, button, state);
                  },
-@@ -738,6 +840,7 @@ impl HeadedWindow {
+                 WindowEvent::CursorMoved { position, .. } => {
+                     self.handle_mouse_move_event(&webview, position);
+                     if self.gui.borrow_mut().restart_pending_tooltip_delay() {
+-                        self.tooltip_timer.schedule(TOOLTIP_DELAY);
++                        self.tooltip_due.set(Some(Instant::now() + TOOLTIP_DELAY));
+                     }
+                 },
+                 WindowEvent::CursorLeft { .. } => {
+@@ -738,6 +827,7 @@ impl HeadedWindow {
                      }
                  },
                  WindowEvent::MouseWheel { delta, .. } => {
@@ -2278,7 +2638,7 @@ index 336506242..8fc4e7d29 100644
                      let (delta_x, delta_y, mode) = match delta {
                          MouseScrollDelta::LineDelta(delta_x, delta_y) => (
                              (delta_x * LINE_WIDTH) as f64,
-@@ -757,11 +860,14 @@ impl HeadedWindow {
+@@ -757,11 +847,14 @@ impl HeadedWindow {
                          mode,
                      };
                      let point = self.webview_relative_mouse_point.get();
@@ -2295,7 +2655,7 @@ index 336506242..8fc4e7d29 100644
                  },
                  WindowEvent::Touch(touch) => {
                      webview.notify_input_event(InputEvent::Touch(TouchEvent::new(
-@@ -781,10 +887,14 @@ impl HeadedWindow {
+@@ -781,10 +874,14 @@ impl HeadedWindow {
                      window.schedule_close();
                  },
                  WindowEvent::ThemeChanged(theme) => {
@@ -2314,7 +2674,7 @@ index 336506242..8fc4e7d29 100644
                  },
                  WindowEvent::Ime(ime) => match ime {
                      Ime::Enabled => {
-@@ -929,6 +1039,7 @@ impl PlatformWindow for HeadedWindow {
+@@ -929,6 +1026,7 @@ impl PlatformWindow for HeadedWindow {
                      .or_else(|| webview.url().map(|url| url.to_string()))
              })
              .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());
@@ -2322,6 +2682,45 @@ index 336506242..8fc4e7d29 100644
          if title != *self.last_title.borrow() {
              self.winit_window.set_title(&title);
              *self.last_title.borrow_mut() = title;
+@@ -1180,14 +1278,14 @@ impl PlatformWindow for HeadedWindow {
+                 self.gui
+                     .borrow_mut()
+                     .show_tooltip(webview_id, &tooltip_control);
+-                self.tooltip_timer.schedule(TOOLTIP_DELAY);
++                self.tooltip_due.set(Some(Instant::now() + TOOLTIP_DELAY));
+             },
+         }
+     }
+ 
+     fn hide_embedder_control(&self, webview_id: WebViewId, embedder_control_id: EmbedderControlId) {
+         if self.gui.borrow_mut().hide_tooltip(embedder_control_id) {
+-            self.tooltip_timer.cancel();
++            self.tooltip_due.set(None);
+         }
+         if self.visible_input_method.get() == Some(embedder_control_id) {
+             self.visible_input_method.set(None);
+@@ -1230,7 +1328,7 @@ impl PlatformWindow for HeadedWindow {
+             .borrow_mut()
+             .dismiss_tooltips_for_webview(webview_id)
+         {
+-            self.tooltip_timer.cancel();
++            self.tooltip_due.set(None);
+         }
+     }
+ 
+diff --git a/ports/servoshell/desktop/tracing.rs b/ports/servoshell/desktop/tracing.rs
+index 7b62b64e4..b1ba9a272 100644
+--- a/ports/servoshell/desktop/tracing.rs
++++ b/ports/servoshell/desktop/tracing.rs
+@@ -51,7 +51,7 @@ mod from_winit {
+                 },
+                 Self::WindowEvent { event, .. } => event.log_target(),
+                 Self::DeviceEvent { .. } => target!("DeviceEvent"),
+-                Self::UserEvent(AppEvent::Waker) => target!("UserEvent(Waker)"),
++                Self::UserEvent(AppEvent::Waker(_)) => target!("UserEvent(Waker)"),
+                 Self::UserEvent(AppEvent::Accessibility(..)) => target!("UserEvent(Accessibility)"),
+                 Self::UserEvent(AppEvent::RequestRepaint(..)) => {
+                     target!("UserEvent(RequestRepaint)")
 diff --git a/ports/servoshell/lib.rs b/ports/servoshell/lib.rs
 index 399e0c4fc..36aefcf58 100644
 --- a/ports/servoshell/lib.rs
@@ -2382,7 +2781,7 @@ index d10930edc..b1057e293 100644
  
  fn is_domain_like(s: &str) -> bool {
 diff --git a/ports/servoshell/platform/windows/servoshell.exe.manifest b/ports/servoshell/platform/windows/servoshell.exe.manifest
-index 6ac6e691e..4d67f3f42 100644
+index 6ac6e691e..18b031f71 100644
 --- a/ports/servoshell/platform/windows/servoshell.exe.manifest
 +++ b/ports/servoshell/platform/windows/servoshell.exe.manifest
 @@ -3,8 +3,8 @@
@@ -2392,7 +2791,7 @@ index 6ac6e691e..4d67f3f42 100644
 -                    name="servo.ServoShell"
 -                    version="0.9.0.0"/>
 +                    name="Nautilus.Browser"
-+                    version="0.14.0.0"/>
++                    version="0.15.0.0"/>
  
    <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
      <application>

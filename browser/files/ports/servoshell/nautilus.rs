@@ -51,7 +51,23 @@ impl Mode {
         }
     }
 
+    pub(crate) fn configure_display(self, millihertz: Option<u32>) {
+        let (input, idle) = match self {
+            Self::Ultra => (60, 20),
+            Self::Eco => (60, 30),
+            Self::Balanced => (90, 60),
+            Self::Speed => (120, 120),
+        };
+        servo::browser_settings::pacing::configure(millihertz, input, idle);
+    }
+
     pub(crate) fn apply(self, prefs: &mut Preferences) {
+        // Servo applies this minimum only to timers of throttled documents.
+        prefs.js_timers_minimum_duration = match self {
+            Self::Ultra => 3000,
+            Self::Eco => 1500,
+            _ => prefs.js_timers_minimum_duration,
+        };
         // The HTTP cache measures weight, not bytes. BFCache depth is per direction.
         let (http_weight, history_depth, layout, render, network, canvas) = match self {
             Self::Ultra => (96, 0, 1, 1, 2, 0),

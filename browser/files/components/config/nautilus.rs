@@ -3,6 +3,8 @@
 //! small snapshot for the shell, which needs them before any document exists.
 #[path = "downloads.rs"]
 pub mod downloads;
+#[path = "pacing.rs"]
+pub mod pacing;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -16,6 +18,7 @@ pub struct Options {
     pub home: String,
     pub startup: String,
     pub restore: bool,
+    pub fps: u16,
     pub smooth: bool,
     pub analog: bool,
     pub dark_sites: bool,
@@ -30,6 +33,7 @@ impl Default for Options {
             home: String::new(),
             startup: String::new(),
             restore: false,
+            fps: 0,
             smooth: true,
             analog: false,
             dark_sites: false,
@@ -73,8 +77,9 @@ pub fn initialize(dir: Option<&Path>) {
         return;
     }
     if let Ok(data) = std::fs::read(dir.join("browser-settings.json"))
-        && let Ok(settings) = serde_json::from_slice::<Options>(&data)
+        && let Ok(mut settings) = serde_json::from_slice::<Options>(&data)
     {
+        settings.fps = pacing::set_limit(settings.fps);
         *shared().write().unwrap() = Arc::new(settings);
     }
 }
@@ -87,7 +92,8 @@ pub fn snapshot() -> Option<String> {
     serde_json::to_string(current().as_ref()).ok()
 }
 
-pub fn save(settings: Options) -> std::io::Result<()> {
+pub fn save(mut settings: Options) -> std::io::Result<()> {
+    if settings.fps != 0 { settings.fps = settings.fps.clamp(20,480); }
     let mut options = shared().write().unwrap();
     if **options == settings {
         return Ok(());
@@ -101,6 +107,7 @@ pub fn save(settings: Options) -> std::io::Result<()> {
             let _ = std::fs::remove_file(dir.join("last-session.json"));
         }
     }
+    pacing::set_limit(settings.fps);
     *options = Arc::new(settings);
     Ok(())
 }

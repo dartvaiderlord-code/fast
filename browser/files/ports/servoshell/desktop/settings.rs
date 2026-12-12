@@ -193,6 +193,30 @@ impl Panel {
             p.smooth,
             egui::Checkbox::new(&mut p.analog, tr("Аналоговая прокрутка · тест")),
         );
+        ui.horizontal(|ui| {
+            ui.label(tr("Частота кадров"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = |fps: u16| {
+                    if fps == 0 {
+                        tr("Авто · по режиму").to_owned()
+                    } else {
+                        format!("{fps} FPS")
+                    }
+                };
+                ComboBox::from_id_salt("frame-rate")
+                    .width(160.0)
+                    .height(260.0)
+                    .selected_text(label(p.fps))
+                    .show_ui(ui, |ui| {
+                        for fps in [
+                            0, 20, 24, 30, 40, 45, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 180,
+                            200, 240, 280, 300, 360, 400, 480,
+                        ] {
+                            ui.selectable_value(&mut p.fps, fps, label(fps));
+                        }
+                    });
+            });
+        });
         ui.checkbox(&mut p.restore, tr("Восстанавливать вкладки при запуске"));
         ui.collapsing(
             tr("Стартовая и домашняя страницы"),

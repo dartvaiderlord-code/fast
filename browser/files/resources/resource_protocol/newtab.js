@@ -15,6 +15,8 @@
     "Поиск или адрес сайта": ["Search or enter address", "Пошук або адреса сайту", "Пошук або адрас сайта"],
     "Настройки": ["Settings", "Налаштування", "Налады"],
     "Закрыть": ["Close", "Закрити", "Закрыць"],
+    "Частота кадров": ["Frame rate","Частота кадрів","Частата кадраў"],
+    "Авто · по режиму": ["Auto · by mode","Авто · за режимом","Аўта · паводле рэжыму"],
     "Язык": ["Language", "Мова", "Мова"],
     "Поиск": ["Search", "Пошук", "Пошук"],
     "Яндекс": ["Yandex", "Яндекс", "Яндэкс"],
@@ -66,7 +68,7 @@
   }
   const themes = Array.from($("themes").children);
   const defaults = {
-    theme: "sea", language: "ru", dark_sites: false, engine: "ddg", smooth: true, analog: false, restore: false, home: "", startup: "",
+    theme: "sea", language: "ru", dark_sites: false, engine: "ddg", fps: 0, smooth: true, analog: false, restore: false, home: "", startup: "",
     sites: [
       ["Википедия", "https://ru.wikipedia.org/"],
       ["GitHub", "https://github.com/"],
@@ -144,6 +146,7 @@
     document.documentElement.dataset.theme = data.theme;
     document.querySelector(".gear").setAttribute("stroke", data.theme === "day" ? "#154252" : "#d7f2f3");
     $("engine").value = data.engine;
+    $("fps").value = String(data.fps);
     $("restore").checked = data.restore;
     $("smooth").checked = data.smooth;
     $("analog").checked = data.analog;
@@ -190,6 +193,10 @@
   $("close").onclick = () => $("panel").close();
   $("panel").onclose = () => edit(-1);
   $("panel").onkeydown = e => { if (e.key === "Escape") $("panel").close(); };
+  for (const fps of [20, 24, 30, 40, 45, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 180, 200, 240, 280, 300, 360, 400, 480]) {
+    make("option", fps + " FPS", $("fps")).value = String(fps);
+  }
+  $("fps").onchange = () => { data.fps = Number($("fps").value); save(); };
   $("language").onchange = () => { data.language = $("language").value; save(); };
   $("engine").onchange = () => { data.engine = $("engine").value; save(); };
   for (const t of themes) t.onclick = () => { data.theme = t.dataset.value; save(); };

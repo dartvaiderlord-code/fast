@@ -40,6 +40,8 @@ def check(exe):
                 const el = id => document.getElementById(id);
                 el('engine').value='google';
                 el('engine').dispatchEvent(new Event('change'));
+                el('fps').value='480';
+                el('fps').dispatchEvent(new Event('change'));
                 el('smooth').click();
                 el('restore').click();
                 el('pages').open=true;
@@ -49,6 +51,7 @@ def check(exe):
             """, home, start)
             snapshot(s.pid, "settings")
             opts = json.loads((profile/"browser-settings.json").read_bytes())
+            assert opts["fps"] == 480, opts
             assert (opts["engine"], opts["restore"], opts["smooth"], opts["home"], opts["startup"]) == (
                 "google", True, False, home, start), opts
             print("PASS settings reached the native browser profile", flush=True)
@@ -57,7 +60,9 @@ def check(exe):
             assert len(handles(s)) == 1
             print("PASS startup page after restart", flush=True)
             s.js("localStorage.setItem('nautilus.home.v1', JSON.stringify({engine:'ddg'}))")
-            assert json.loads((profile/"browser-settings.json").read_bytes())["engine"] == "google"
+            stored = json.loads((profile/"browser-settings.json").read_bytes())
+            assert stored["engine"] == "google" and stored["fps"] == 480
+            print("PASS 480 FPS setting survived restart", flush=True)
             first = handles(s)
             send(s, "^t")
             print("After first Ctrl+T", handles(s),flush=True)
