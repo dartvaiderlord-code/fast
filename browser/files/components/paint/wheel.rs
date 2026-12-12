@@ -77,7 +77,11 @@ impl WheelMotion {
         let dt = self
             .previous
             .map_or(interval, |t| now.saturating_duration_since(t));
-        let dt = dt.min(interval.mul_f32(1.65)).as_secs_f32();
+        // An FPS limit is a ceiling, not the speed of the display. Count
+        // ordinary 30–60 Hz frame times even at 480 FPS. Only clip stalls
+        // that would skip a substantial part of the whole gesture at once.
+        let max_dt = interval.max(Duration::from_millis(34));
+        let dt = dt.min(max_dt).as_secs_f32();
         let mut delta = DeviceVector2D::zero();
         let duration = if self.analog { 0.192 } else { 0.152 };
         for i in &mut self.impulses {
@@ -153,6 +157,28 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn high_fps_limit_does_not_slow_down_a_busy_display() {
+        for analog in [false, true] {
+            for hz in [60, 120, 240, 480] {
+                let interval = Duration::from_nanos(1_000_000_000 / hz);
+                for frame_ms in [17, 25, 33] {
+                    let mut motion = WheelMotion::default();
+                    motion.push(DeviceVector2D::new(0.0, STEP), DevicePoint::zero(), analog);
+                    let start = Instant::now();
+                    let mut now = start;
+                    let mut sum = 0.0;
+                    while motion.active() {
+                        assert!(now - start <= Duration::from_millis(225));
+                        sum += motion.sample(now, interval, true).y;
+                        now += Duration::from_millis(frame_ms);
+                    }
+                    assert!((sum - STEP).abs() < 0.01);
+                }
+            }
+        }
+    }
+
     #[test]
     fn reversal_and_endpoints() {
         let mut m = WheelMotion::default();

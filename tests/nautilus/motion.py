@@ -105,5 +105,36 @@ def main(exe):
         print("PASS wheel steps, reversal, preventDefault, boundary, both drag axes without DOM input or selection",flush=True)
 
 
+def check_high_limit(exe):
+    # A slow GPU must not turn a single 152 ms notch into 70 display frames.
+    with fixture() as base, browser(
+        exe, ["--window-size=800x600", "servo:newtab#settings"], headless=False
+    ) as s:
+        s.wait("document.querySelector('#panel')?.open")
+        s.js("""
+            const fps = document.querySelector('#fps');
+            fps.value = '480';
+            fps.dispatchEvent(new Event('change'));
+        """)
+        time.sleep(.4)
+        s.go(base + '/details.html')
+        s.wait("document.title === 'Details'")
+        s.js("""
+            document.body.style.height = '5000px';
+            document.body.textContent = 'sample '.repeat(4200);
+            window.samples = [];
+            document.addEventListener('wheel', () => window.start = performance.now(), {passive: true});
+            document.addEventListener('scroll', () => samples.push([Math.round(performance.now() - start), scrollY]));
+        """)
+        pointer(s.pid)(320, 300)
+        mouse(2048, -120)
+        time.sleep(.9)
+        y, steps = s.js("return [scrollY, samples]")
+        print("Wheel at 480 FPS", y, steps, flush=True)
+        assert y == 76 and len(steps) >= 3 and steps[-1][0] < 500, steps
+        print("PASS wheel duration at high FPS limit", flush=True)
+
+
 if __name__ == "__main__":
     main(Path(sys.argv[1]).resolve())
+    check_high_limit(Path(sys.argv[1]).resolve())
