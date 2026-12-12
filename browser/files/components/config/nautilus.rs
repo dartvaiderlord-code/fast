@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Only native controls and the top-level internal start page may write these. Keep a
 //! small snapshot for the shell, which needs them before any document exists.
+#[path = "downloads.rs"]
+pub mod downloads;
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -14,6 +17,7 @@ pub struct Options {
     pub startup: String,
     pub restore: bool,
     pub smooth: bool,
+    pub analog: bool,
     pub dark_sites: bool,
     pub language: String,
 }
@@ -27,6 +31,7 @@ impl Default for Options {
             startup: String::new(),
             restore: false,
             smooth: true,
+            analog: false,
             dark_sites: false,
             language: "ru".into(),
         }

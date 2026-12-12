@@ -125,7 +125,7 @@ jobs:
       - name: Verify startup, search provider, tab suspension and session recovery
         if: ${{ !cancelled() }}
         run: python tests/nautilus/session.py package/Nautilus.exe
-      - name: Check dark appearance, languages, modern web APIs and Ultra tab protection
+      - name: Check dark appearance, languages, modern web APIs and Potato tab protection
         if: ${{ !cancelled() }}
         run: python tests/nautilus/preferences.py package/Nautilus.exe
       - name: Test wheel motion and horizontal and vertical scrollbar capture

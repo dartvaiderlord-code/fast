@@ -23,6 +23,7 @@
     "Графит": ["Graphite", "Графіт", "Графіт"],
     "Свет": ["Light", "Світло", "Святло"],
     "Тёмная тема на сайтах": ["Dark mode on websites", "Темна тема на сайтах", "Цёмная тэма на сайтах"],
+    "Аналоговая прокрутка · тест": ["Analog scrolling · test","Аналогове прокручування · тест","Аналагавая пракрутка · тэст"],
     "Плавная прокрутка": ["Smooth scrolling", "Плавне прокручування", "Плаўная пракрутка"],
     "Восстанавливать вкладки при запуске": ["Restore tabs at startup", "Відновлювати вкладки під час запуску", "Аднаўляць укладкі пры запуску"],
     "Стартовая и домашняя страницы": ["Startup and home pages", "Початкова й домашня сторінки", "Пачатковая і хатняя старонкі"],
@@ -65,7 +66,7 @@
   }
   const themes = Array.from($("themes").children);
   const defaults = {
-    theme: "sea", language: "ru", dark_sites: false, engine: "ddg", smooth: true, restore: false, home: "", startup: "",
+    theme: "sea", language: "ru", dark_sites: false, engine: "ddg", smooth: true, analog: false, restore: false, home: "", startup: "",
     sites: [
       ["Википедия", "https://ru.wikipedia.org/"],
       ["GitHub", "https://github.com/"],
@@ -145,6 +146,8 @@
     $("engine").value = data.engine;
     $("restore").checked = data.restore;
     $("smooth").checked = data.smooth;
+    $("analog").checked = data.analog;
+    $("analog").disabled = !data.smooth;
     for (const t of themes) t.setAttribute("aria-pressed", String(data.theme === t.dataset.value));
     $("links").textContent = "";
     $("edit-list").textContent = "";
@@ -204,7 +207,7 @@
     edit(-1);
     save();
   };
-  for (const id of ["restore", "smooth", "dark_sites"]) {
+  for (const id of ["restore", "smooth", "analog", "dark_sites"]) {
     $(id).onchange = () => { data[id] = $(id).checked; save(); };
   }
   $("destinations").onsubmit = e => {

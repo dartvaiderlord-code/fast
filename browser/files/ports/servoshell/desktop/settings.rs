@@ -189,6 +189,10 @@ impl Panel {
         ui.checkbox(&mut p.dark_sites, tr("Тёмная тема на сайтах"));
         ui.weak(tr("На сайтах с поддержкой системной темы"));
         ui.checkbox(&mut p.smooth, tr("Плавная прокрутка"));
+        ui.add_enabled(
+            p.smooth,
+            egui::Checkbox::new(&mut p.analog, tr("Аналоговая прокрутка · тест")),
+        );
         ui.checkbox(&mut p.restore, tr("Восстанавливать вкладки при запуске"));
         ui.collapsing(
             tr("Стартовая и домашняя страницы"),

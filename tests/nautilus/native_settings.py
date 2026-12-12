@@ -36,7 +36,7 @@ def check(exe):
             click(902, 61)
             assert handles(s) == before
             snapshot(s.pid, 'native-settings')
-            click(349, 395)
+            click(349, 384)
             snapshot(s.pid, 'native-dark-sites')
             assert config.exists() and json.loads(config.read_bytes())['dark_sites']
             s.wait("matchMedia('(prefers-color-scheme: dark)').matches")
@@ -44,7 +44,7 @@ def check(exe):
             assert handles(s) == before and s.js("return document.title") == 'Details'
             print('PASS native settings changed an existing site in place without opening a tab', flush=True)
             click(902, 61)
-            click(370, 225)
+            click(370, 214)
             snapshot(s.pid, 'vault-empty')
             click(361, 325)
             # These are public synthetic fixtures. The test page must receive none of them.
@@ -61,7 +61,7 @@ def check(exe):
             s.wait("document.title === 'Details'")
             move = pointer(s.pid)
             click(902, 61)
-            click(370, 225)
+            click(370, 214)
             snapshot(s.pid, 'vault-reopened')
             assert sealed.read_bytes() == data
             print('PASS opened the test profile again', flush=True)

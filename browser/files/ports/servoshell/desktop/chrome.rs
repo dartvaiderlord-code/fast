@@ -15,6 +15,7 @@ pub(super) enum Icon {
     Forward,
     Reload,
     Home,
+    Download,
     Plus,
     Close,
     Settings,
@@ -112,6 +113,11 @@ pub(super) fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> boo
                 .collect();
             p.add(Shape::line(points, stroke));
             path(&[(4.6, -7.7), (4.6, -4.3), (1.0, -4.3)]);
+        }
+        Icon::Download => {
+            path(&[(0.0, -7.5), (0.0, 2.5)]);
+            path(&[(-4.0, -1.5), (0.0, 2.5), (4.0, -1.5)]);
+            path(&[(-7.0, 2.5), (-7.0, 6.5), (7.0, 6.5), (7.0, 2.5)]);
         }
         Icon::Home => {
             path(&[(-7.3, -0.6), (0.0, -6.9), (7.3, -0.6)]);

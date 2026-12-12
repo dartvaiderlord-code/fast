@@ -138,6 +138,7 @@ dialog header { position: sticky; top: 0; background: var(--surface); z-index: 1
 .checks input { position: absolute; left: 0; width: 34px; height: 20px; opacity: 0; padding: 0; margin: 0; cursor: pointer; }
 .checks i { display: block; flex: 0 0 34px; height: 20px; border: 1px solid var(--line); border-radius: 20px; background: var(--glass); pointer-events: none; }
 .checks i::before { content: ""; display: block; width: 14px; height: 14px; margin: 2px; border-radius: 50%; background: var(--muted); transition: transform .12s ease-out; }
+.checks input:disabled + i { opacity: .4; }
 .checks input:checked + i { background: var(--active); }
 .checks input:checked + i::before { transform: translateX(14px); background: #142536; }
 .checks input:focus-visible + i { outline: 2px solid var(--active); outline-offset: 2px; }

@@ -55,7 +55,7 @@ def ultra(exe):
     from session import send, handles
     with fixture() as base:
         for protect in (False, True):
-            with browser(exe, ['--mode','ultra',base+'/details.html'], headless=False) as s:
+            with browser(exe, ['--mode','potato',base+'/details.html'], headless=False) as s:
                 s.wait("document.title === 'Details'")
                 if protect:
                     s.js("document.body.appendChild(document.createElement('input')).value='unsaved'")
@@ -63,7 +63,7 @@ def ultra(exe):
                 send(s, '^t')
                 time.sleep(1)
                 live = handles(s)
-                print('Ultra live contexts',len(live),'edited input',protect,flush=True)
+                print('Potato live contexts',len(live),'edited input',protect,flush=True)
                 assert bool(old & live) == protect and len(live) == 1 + int(protect)
                 send(s, '^w')
                 live = handles(s)
@@ -72,7 +72,7 @@ def ultra(exe):
                 s.wait("document.title === 'Details'")
                 if protect:
                     assert s.js("return document.querySelector('input').value") == 'unsaved'
-            print('PASS Ultra preserved edited form' if protect else 'PASS Ultra slept and restored a background tab', flush=True)
+            print('PASS Potato preserved edited form' if protect else 'PASS Potato slept and restored a background tab', flush=True)
 
 
 if __name__ == '__main__':

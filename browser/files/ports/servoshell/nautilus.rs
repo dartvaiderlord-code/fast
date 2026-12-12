@@ -21,11 +21,11 @@ impl FromStr for Mode {
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         match name.trim() {
-            "ultra" => Ok(Self::Ultra),
+            "ultra" | "potato" => Ok(Self::Ultra),
             "eco" => Ok(Self::Eco),
             "balanced" => Ok(Self::Balanced),
             "speed" => Ok(Self::Speed),
-            _ => Err("expected ultra, eco, balanced, or speed"),
+            _ => Err("expected potato, eco, balanced, or speed"),
         }
     }
 }
@@ -44,7 +44,7 @@ impl Mode {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Ultra => "Ультра",
+            Self::Ultra => "Картошка",
             Self::Eco => "Экономия",
             Self::Balanced => "Баланс",
             Self::Speed => "Скорость",

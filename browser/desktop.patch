@@ -1,8 +1,16 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 3c6efb3b3..99a47dea6 100644
+index 3c6efb3b3..c3077fc60 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -10041,6 +10041,7 @@ dependencies = [
+@@ -9242,6 +9242,7 @@ dependencies = [
+  "mime_guess",
+  "nom 8.0.0",
+  "parking_lot",
++ "percent-encoding",
+  "postcard",
+  "quick_cache",
+  "rand 0.10.4",
+@@ -10041,6 +10042,7 @@ dependencies = [
   "winit",
   "winresource",
   "xcomponent-sys",
@@ -10,7 +18,7 @@ index 3c6efb3b3..99a47dea6 100644
  ]
  
  [[package]]
-@@ -10475,8 +10476,6 @@ dependencies = [
+@@ -10475,8 +10477,6 @@ dependencies = [
  [[package]]
  name = "stylo"
  version = "0.25.0"
@@ -105,6 +113,70 @@ index b0833ada8..091cd2cac 100644
          INSTANCE.wait().clone()
      }
  }
+diff --git a/components/net/Cargo.toml b/components/net/Cargo.toml
+index fd4e3e6c0..456b36e97 100644
+--- a/components/net/Cargo.toml
++++ b/components/net/Cargo.toml
+@@ -60,6 +60,7 @@ net_traits = { workspace = true }
+ nom = { workspace = true }
+ paint_api = { workspace = true }
+ parking_lot = { workspace = true }
++percent-encoding = { workspace = true }
+ pixels = { workspace = true }
+ profile_traits = { workspace = true }
+ postcard = { workspace = true }
+@@ -86,7 +87,7 @@ sha2 = { workspace = true }
+ smallvec = { workspace = true }
+ tempfile = { workspace = true }
+ time = { workspace = true }
+-tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync"] }
++tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+ tokio-rustls = { workspace = true }
+ tokio-stream = { workspace = true }
+ tokio-util = { workspace = true, features = ["codec", "io"] }
+diff --git a/components/net/fetch/methods.rs b/components/net/fetch/methods.rs
+index 12b3b0b9f..9149ace99 100644
+--- a/components/net/fetch/methods.rs
++++ b/components/net/fetch/methods.rs
+@@ -847,6 +847,8 @@ pub async fn main_fetch(
+         response
+     };
+ 
++    crate::downloads::dispatch(request, &mut response, done_chan);
++
+     // Step 20.
+     if request.synchronous {
+         // process_response is not supposed to be used
+diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
+index cd3758337..5083baed4 100644
+--- a/components/net/http_loader.rs
++++ b/components/net/http_loader.rs
+@@ -2358,6 +2358,13 @@ async fn http_network_fetch(
+     response.referrer = request.referrer.to_url().cloned();
+     response.referrer_policy = request.referrer_policy;
+ 
++    if crate::downloads::candidate(request, &response) {
++        response.headers.insert(http::header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
++        *response.body.lock() = ResponseBody::Done(Vec::new());
++        crate::downloads::defer(request.id, response_stream.into_body());
++        return response;
++    }
++
+     let response_body = response.body.clone();
+ 
+     // We're about to spawn a future to be waited on here
+diff --git a/components/net/lib.rs b/components/net/lib.rs
+index c5ca178e8..61f9cd1fb 100644
+--- a/components/net/lib.rs
++++ b/components/net/lib.rs
+@@ -9,6 +9,7 @@ pub mod connector;
+ pub mod cookie;
+ pub mod cookie_storage;
+ mod decoder;
++mod downloads;
+ mod devtools;
+ mod disk_cache;
+ pub mod embedder;
 diff --git a/components/paint/paint.rs b/components/paint/paint.rs
 index d8c298c7c..fdd7ecb6e 100644
 --- a/components/paint/paint.rs
@@ -188,7 +260,7 @@ index 4a4ba1141..3fda014d1 100644
          let did_pinch_zoom = pinch_zoom_result == PinchZoomResult::DidPinchZoom;
          self.maybe_send_scroll_and_dynamic_property_updates_transaction(
 diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
-index dec67be85..71fd085a2 100644
+index dec67be85..291cfd177 100644
 --- a/components/paint/webview_renderer.rs
 +++ b/components/paint/webview_renderer.rs
 @@ -100,6 +100,7 @@ pub(crate) struct WebViewRenderer {
@@ -286,7 +358,7 @@ index dec67be85..71fd085a2 100644
          }
      }
  
-@@ -1286,3 +1329,50 @@ impl WebViewRenderer {
+@@ -1286,3 +1329,66 @@ impl WebViewRenderer {
  
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct UnknownWebView(pub WebViewId);
@@ -304,6 +376,8 @@ index dec67be85..71fd085a2 100644
 +#[derive(Default)]
 +struct WheelMotion {
 +    remaining: DeviceVector2D,
++    velocity: DeviceVector2D,
++    analog: bool,
 +    point: DevicePoint,
 +    last_frame: Option<std::time::Instant>,
 +}
@@ -311,12 +385,15 @@ index dec67be85..71fd085a2 100644
 +impl WheelMotion {
 +    fn push(&mut self, delta: DeviceVector2D, point: DevicePoint) -> (DeviceVector2D, bool) {
 +        let start = self.last_frame.is_none();
-+        if (self.point - point).length() > 32.0 || self.remaining.dot(delta) <= 0.0 {
++        let analog = servo_config::nautilus::current().analog;
++        if self.analog != analog || (self.point - point).length() > 32.0 || self.remaining.dot(delta) <= 0.0 {
++            self.analog = analog;
++            self.velocity = DeviceVector2D::zero();
 +            self.remaining = DeviceVector2D::zero();
 +            self.last_frame = Some(std::time::Instant::now());
 +        }
 +        self.point = point;
-+        let first = delta * 0.16;
++        let first = delta * if self.analog { 0.08 } else { 0.16 };
 +        self.remaining += delta - first;
 +        (first, start)
 +    }
@@ -329,8 +406,19 @@ index dec67be85..71fd085a2 100644
 +        };
 +        let dt = now.duration_since(last).as_secs_f32();
 +        let before = self.remaining;
-+        self.remaining = before * (-dt / 0.040).exp();
-+        if !smooth || self.remaining.length() < 1.0 || dt > 0.16 {
++        if self.analog && before != DeviceVector2D::zero() {
++            // Critically damped spring. Integrate exactly over real frame time,
++            // preserving velocity between notches without overshooting the target.
++            let omega = 31.0;
++            let decay = (-omega * dt).exp();
++            let slope = before * omega - self.velocity;
++            self.remaining = (before + slope * dt) * decay;
++            self.velocity = (self.velocity + slope * (omega * dt)) * decay;
++        } else {
++            self.remaining = before * (-dt / 0.040).exp();
++        }
++        if !smooth || self.remaining.length() < 0.8 || dt > 0.2 {
++            self.velocity = DeviceVector2D::zero();
 +            self.remaining = DeviceVector2D::zero();
 +            self.last_frame = None;
 +        }
@@ -576,6 +664,127 @@ index c329db9ba..a2a38aec8 100644
              // https://html.spec.whatwg.org/multipage/#submit-mutate-action
              ("http", FormMethod::Get) | ("https", FormMethod::Get) | ("data", FormMethod::Get) => {
                  load_data
+diff --git a/components/script/dom/html/form_controls/input_type/text_input_widget.rs b/components/script/dom/html/form_controls/input_type/text_input_widget.rs
+index 01fed61f6..0596709b4 100644
+--- a/components/script/dom/html/form_controls/input_type/text_input_widget.rs
++++ b/components/script/dom/html/form_controls/input_type/text_input_widget.rs
+@@ -67,7 +67,9 @@ impl TextInputWidget {
+             updated |= character_data.set_text_run_selection(new_range, true);
+         }
+         if let Some(character_data) = shadow_tree.placeholder_character_data_if_exists() {
+-            updated |= character_data.set_text_run_selection(new_range, true);
++            // A hint is not editable content. Only paint the leading caret.
++            let caret = new_range.map(|_| RangeAny::new(Some(Utf32CodeUnits(0)), Some(Utf32CodeUnits(0))));
++            updated |= character_data.set_text_run_selection(caret, true);
+         }
+         updated
+     }
+diff --git a/components/script/dom/html/form_controls/text_input.rs b/components/script/dom/html/form_controls/text_input.rs
+index 6c637e2c3..8bfe506bd 100644
+--- a/components/script/dom/html/form_controls/text_input.rs
++++ b/components/script/dom/html/form_controls/text_input.rs
+@@ -347,6 +347,13 @@ impl<T: ClipboardProvider> TextInput<T> {
+         let rope = &self.rope;
+         let start = self.selection_start();
+         let end = self.selection_end();
++        // None..None denotes the entire painted text run. An empty input also
++        // shares this range with its nonempty ::placeholder, so represent a
++        // collapsed caret explicitly, even when it is at both boundaries.
++        if start == end {
++            let caret = rope.index_to_character_offset(start);
++            return RangeAny::new(Some(caret), Some(caret));
++        }
+         let start = (start != rope.first_index()).then(|| rope.index_to_character_offset(start));
+         let end = (end != rope.last_index()).then(|| rope.index_to_character_offset(end));
+         RangeAny::new(start, end)
+diff --git a/components/script/dom/html/links/htmlhyperlinkelementutils.rs b/components/script/dom/html/links/htmlhyperlinkelementutils.rs
+index 78c6c6ecc..45cfc8d37 100644
+--- a/components/script/dom/html/links/htmlhyperlinkelementutils.rs
++++ b/components/script/dom/html/links/htmlhyperlinkelementutils.rs
+@@ -635,11 +635,42 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
+         // then set userInvolvement to "browser UI".
+         // TODO
+ 
+-        // Step 6. If element has a download attribute,
+-        // or if the user has expressed a preference to download the hyperlink,
+-        // then download the hyperlink created by element with hyperlinkSuffix set
+-        // to hyperlinkSuffix and userInvolvement set to userInvolvement.
+-        // TODO
++        // Step 6. Only a trusted, top-level, same-origin link can suggest a name.
++        // Cross-origin links still navigate, so the server must opt in via headers.
++        let attr = html5ever::LocalName::from("download");
++        if element.is::<HTMLAnchorElement>() && element.has_attribute(&attr) &&
++            !element.cannot_navigate() && servo_config::nautilus::downloads::directory().is_some()
++        {
++            use net_traits::request::{CacheMode, CredentialsMode, Initiator, RequestBuilder, RequestMode};
++            let window = element.owner_window();
++            let global = window.as_global_scope();
++            let document = element.owner_document();
++            let anchor = element.downcast::<HTMLAnchorElement>().unwrap();
++            anchor.reinitialize_url(cx.no_gc());
++            let target = anchor.get_url().borrow().as_ref().cloned();
++            if let Some(url) = target && window.is_top_level() &&
++                document.active_sandboxing_flag_set().is_empty() &&
++                (event.IsTrusted() || window.has_transient_activation()) &&
++                (url.url().scheme() == "data" ||
++                    (matches!(url.url().scheme(), "blob" | "https" | "http") &&
++                        &url.origin() == window.origin().immutable()))
++            {
++                let mut req = RequestBuilder::new(global.webview_id(), url, global.get_referrer())
++                    .origin(window.origin().immutable().clone())
++                    .client(global.request_client(Some(cx.no_gc())))
++                    .pipeline_id(Some(global.pipeline_id()))
++                    .initiator(Initiator::Download)
++                    .credentials_mode(CredentialsMode::Include)
++                    .mode(RequestMode::SameOrigin)
++                    .cache_mode(CacheMode::NoStore)
++                    .referrer_policy(global.get_referrer_policy())
++                    .user_activation(true);
++                req.download_name = Some(element.get_string_attribute(&attr).to_string());
++                req.download_source = Some(document.url().as_url().origin().ascii_serialization());
++                net_traits::fetch_async(&global.resource_threads().core_thread, req, None, Box::new(|_| {}));
++                return;
++            }
++        }
+ 
+         // Step 7. Otherwise, follow the hyperlink created by element with hyperlinkSuffix
+         // set to hyperlinkSuffix and userInvolvement set to userInvolvement.
+diff --git a/components/script/dom/html/textual/htmlanchorelement.rs b/components/script/dom/html/textual/htmlanchorelement.rs
+index 99bfaac2b..8f9aae470 100644
+--- a/components/script/dom/html/textual/htmlanchorelement.rs
++++ b/components/script/dom/html/textual/htmlanchorelement.rs
+@@ -140,6 +140,14 @@ impl VirtualMethods for HTMLAnchorElement {
+ }
+ 
+ impl HTMLAnchorElementMethods<crate::DomTypeHolder> for HTMLAnchorElement {
++    fn Download(&self) -> DOMString {
++        self.upcast::<Element>().get_string_attribute(&html5ever::LocalName::from("download"))
++    }
++
++    fn SetDownload(&self, cx: &mut JSContext, value: DOMString) {
++        self.upcast::<Element>().set_string_attribute(cx, &html5ever::LocalName::from("download"), value);
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-a-text>
+     fn Text(&self) -> DOMString {
+         self.upcast::<Node>().GetTextContent().unwrap()
+diff --git a/components/script/dom/node/layout_dom.rs b/components/script/dom/node/layout_dom.rs
+index 9f581bae2..248f0799b 100644
+--- a/components/script/dom/node/layout_dom.rs
++++ b/components/script/dom/node/layout_dom.rs
+@@ -251,6 +251,12 @@ impl<'dom> LayoutDom<'dom, Node> {
+     pub(crate) fn selection_for_text_node(&self) -> Option<RangeAny<Utf32CodeUnits>> {
+         if let Some(shadow_root) = self.containing_shadow_root_for_layout() {
+             let host = shadow_root.get_host_for_layout();
++            if self.parent_node_ref().is_some_and(|parent|
++                matches!(parent.implemented_pseudo_element(), Some(PseudoElement::Placeholder))) {
++                let focused = host.downcast::<HTMLInputElement>().and_then(|e| e.selection_for_layout())
++                    .or_else(|| host.downcast::<HTMLTextAreaElement>().and_then(|e| e.selection_for_layout()));
++                return focused.map(|_| RangeAny::new(Some(Utf32CodeUnits(0)), Some(Utf32CodeUnits(0))));
++            }
+             if let Some(input) = host.downcast::<HTMLInputElement>() {
+                 return input.selection_for_layout();
+             }
 diff --git a/components/script/dom/storage/storage.rs b/components/script/dom/storage/storage.rs
 index da8ade1e3..8ba07ea6d 100644
 --- a/components/script/dom/storage/storage.rs
@@ -755,6 +964,19 @@ index f7a5ee381..0e44a9e0c 100644
  // https://drafts.csswg.org/cssom-view/#dictdef-scrollintoviewoptions
  dictionary ScrollIntoViewOptions : ScrollOptions {
    ScrollLogicalPosition block = "start";
+diff --git a/components/script_bindings/webidls/HTMLAnchorElement.webidl b/components/script_bindings/webidls/HTMLAnchorElement.webidl
+index a6e52963d..d3d6cb754 100644
+--- a/components/script_bindings/webidls/HTMLAnchorElement.webidl
++++ b/components/script_bindings/webidls/HTMLAnchorElement.webidl
+@@ -18,7 +18,7 @@ interface HTMLAnchorElement : HTMLElement {
+   [CEReactions]
+   attribute DOMString target;
+   // [CEReactions]
+-  //       attribute DOMString download;
++           attribute DOMString download;
+   // [CEReactions]
+   //       attribute USVString ping;
+   [CEReactions]
 diff --git a/components/servo/lib.rs b/components/servo/lib.rs
 index 71e2d2f13..7ede3f677 100644
 --- a/components/servo/lib.rs
@@ -832,6 +1054,55 @@ index 4d6611dc0..5492fb142 100644
      }
  }
  
+diff --git a/components/shared/net/request.rs b/components/shared/net/request.rs
+index 904273c07..92c755fab 100644
+--- a/components/shared/net/request.rs
++++ b/components/shared/net/request.rs
+@@ -529,6 +529,8 @@ pub struct RequestBuilder {
+ 
+     /// <https://fetch.spec.whatwg.org/#concept-request-initiator>
+     pub initiator: Initiator,
++    pub download_name: Option<String>,
++    pub download_source: Option<String>,
+     pub response_tainting: ResponseTainting,
+     /// Servo internal: if crash details are present, trigger a crash error page with these details.
+     pub crash: Option<String>,
+@@ -575,6 +577,8 @@ impl RequestBuilder {
+             url_list: vec![],
+             parser_metadata: ParserMetadata::Default,
+             initiator: Initiator::None,
++            download_name: None,
++            download_source: None,
+             response_tainting: ResponseTainting::Basic,
+             is_internal_request: Default::default(),
+             crash: None,
+@@ -761,6 +765,8 @@ impl RequestBuilder {
+         );
+         request.preload_id = self.preload_id;
+         request.initiator = self.initiator;
++        request.download_name = self.download_name;
++        request.download_source = self.download_source;
+         request.method = self.method;
+         request.headers = self.headers;
+         request.unsafe_request = self.unsafe_request;
+@@ -839,6 +845,8 @@ pub struct Request {
+     pub service_workers_mode: ServiceWorkersMode,
+     /// <https://fetch.spec.whatwg.org/#concept-request-initiator>
+     pub initiator: Initiator,
++    pub download_name: Option<String>,
++    pub download_source: Option<String>,
+     /// <https://fetch.spec.whatwg.org/#concept-request-destination>
+     pub destination: Destination,
+     // TODO: priority object
+@@ -909,6 +917,8 @@ impl Request {
+             keep_alive: false,
+             service_workers_mode: ServiceWorkersMode::All,
+             initiator: Initiator::None,
++            download_name: None,
++            download_source: None,
+             destination: Destination::None,
+             origin: origin.unwrap_or(Origin::Client),
+             referrer,
 diff --git a/components/shared/paint/display_list.rs b/components/shared/paint/display_list.rs
 index c244777f5..85881d67a 100644
 --- a/components/shared/paint/display_list.rs
@@ -966,7 +1237,7 @@ index 45ae22d45..e8350fcf5 100644
      }
  
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
-index a8a5a481c..f7096b0d6 100644
+index a8a5a481c..0b61d8dff 100644
 --- a/ports/servoshell/desktop/gui.rs
 +++ b/ports/servoshell/desktop/gui.rs
 @@ -25,8 +25,7 @@ use dpi::PhysicalSize;
@@ -992,7 +1263,7 @@ index a8a5a481c..f7096b0d6 100644
  };
  use url::Url;
  use winit::event::WindowEvent;
-@@ -59,7 +58,18 @@ use crate::desktop::event_loop::AppEvent;
+@@ -59,7 +58,20 @@ use crate::desktop::event_loop::AppEvent;
  use crate::desktop::headed_window::{self, TOOLTIP_DELAY};
  use crate::desktop::webview_widget::WebViewWidget;
  use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
@@ -1003,6 +1274,8 @@ index a8a5a481c..f7096b0d6 100644
 +mod chrome;
 +#[path = "settings.rs"]
 +mod settings;
++#[path = "download_panel.rs"]
++mod download_panel;
 +#[path = "vault.rs"]
 +mod vault;
 +#[path = "translations.rs"]
@@ -1012,13 +1285,15 @@ index a8a5a481c..f7096b0d6 100644
  
  pub struct ActiveTooltip {
      id: EmbedderControlId,
-@@ -76,12 +86,21 @@ pub struct Gui {
+@@ -76,12 +88,23 @@ pub struct Gui {
      toolbar_height: Length<f32, DeviceIndependentPixel>,
  
      location: String,
 +    cjk_loaded: bool,
 +    pub(crate) scrollbar_tracks: [Option<egui::Rect>; 2],
 +    settings: Option<settings::Panel>,
++    downloads_open: bool,
++    last_download: u64,
 +    visible_tab: Option<WebViewId>,
 +    mode_error: Option<String>,
 +    bookmark_error: Option<String>,
@@ -1034,7 +1309,7 @@ index a8a5a481c..f7096b0d6 100644
  
      /// The text to display in the status bar on the bottom of the window.
      status_text: Option<String>,
-@@ -254,8 +273,23 @@ impl Gui {
+@@ -254,8 +277,26 @@ impl Gui {
              false,
          );
  
@@ -1042,6 +1317,9 @@ index a8a5a481c..f7096b0d6 100644
 -        context.egui_ctx.set_fonts(font_definitions);
 +        // Winit can report the system theme after the first frame. Keep the
 +        // native controls and their popups on the same dark palette.
++        servo::browser_settings::downloads::initialize(
++            dirs::download_dir().or_else(||dirs::home_dir().map(|p|p.join("Downloads")))
++        );
 +        context.egui_ctx.set_theme(egui::Theme::Dark);
 +        context.egui_ctx.all_styles_mut(|style| {
 +            style.visuals = egui::Visuals::dark();
@@ -1060,7 +1338,7 @@ index a8a5a481c..f7096b0d6 100644
  
          context
              .egui_winit
-@@ -280,9 +314,18 @@ impl Gui {
+@@ -280,9 +321,20 @@ impl Gui {
              rendering_context,
              context,
              toolbar_height: Default::default(),
@@ -1069,6 +1347,8 @@ index a8a5a481c..f7096b0d6 100644
 +            cjk_loaded: false,
 +            scrollbar_tracks: [None; 2],
 +            settings: None,
++            downloads_open: false,
++            last_download: 0,
 +            visible_tab: None,
              location_dirty: false,
 +            bookmark_error: None,
@@ -1080,7 +1360,7 @@ index a8a5a481c..f7096b0d6 100644
              status_text: None,
              tooltip: None,
              can_go_back: false,
-@@ -304,6 +347,31 @@ impl Gui {
+@@ -304,6 +356,36 @@ impl Gui {
          self.webview_widget_focused = focused;
      }
  
@@ -1093,7 +1373,12 @@ index a8a5a481c..f7096b0d6 100644
 +        state.store(ctx, id);
 +    }
 +
-+    pub(crate) fn settings_open(&self) -> bool { self.settings.is_some() }
++    pub(crate) fn settings_open(&self) -> bool { self.settings.is_some() || self.downloads_open }
++
++    pub(crate) fn open_downloads(&mut self) {
++        self.downloads_open = true;
++        self.webview_widget_focused = false;
++    }
 +
 +    pub(crate) fn lock_vault(&mut self) {
 +        if let Some(panel) = &mut self.settings { panel.lock(); }
@@ -1112,7 +1397,7 @@ index a8a5a481c..f7096b0d6 100644
      pub(crate) fn on_window_event(
          &mut self,
          winit_window: &Window,
-@@ -326,95 +394,72 @@ impl Gui {
+@@ -326,95 +408,72 @@ impl Gui {
          position.y < self.toolbar_height.get()
      }
  
@@ -1265,7 +1550,7 @@ index a8a5a481c..f7096b0d6 100644
      }
  
      /// Update the user interface, but do not paint the updated state.
-@@ -427,6 +472,17 @@ impl Gui {
+@@ -427,6 +486,17 @@ impl Gui {
          self.rendering_context
              .make_current()
              .expect("Could not make RenderingContext current");
@@ -1283,7 +1568,7 @@ index a8a5a481c..f7096b0d6 100644
          let Self {
              rendering_context,
              context,
-@@ -439,197 +495,142 @@ impl Gui {
+@@ -439,197 +509,147 @@ impl Gui {
  
          let winit_window = headed_window.winit_window();
          context.run(winit_window, |ctx| {
@@ -1440,6 +1725,11 @@ index a8a5a481c..f7096b0d6 100644
 -
 -                                    if location_field.changed() {
 -                                        *location_dirty = true;
++                            if button(ui, Icon::Download, tr("Загрузки"), true) {
++                                self.downloads_open = true;
++                                self.webview_widget_focused = false;
++                                ui.ctx().request_repaint();
++                            }
 +                            ui.menu_button(egui::RichText::new(if narrow { "★" } else { tr("★  Закладки") }).color(chrome::TEXT), |ui| {
 +                                ui.set_min_width(200.0);
 +                                let mut library = state.bookmarks.borrow_mut();
@@ -1494,7 +1784,7 @@ index a8a5a481c..f7096b0d6 100644
 -                                        window.queue_user_interface_command(
 -                                            UserInterfaceCommand::Go(location.clone()),
 -                                        );
-                                     }
+-                                    }
 -                                },
 -                            );
 -                        },
@@ -1517,7 +1807,7 @@ index a8a5a481c..f7096b0d6 100644
 -                                            .map(|(_, favicon)| favicon)
 -                                            .copied();
 -                                        Self::browser_tab(ui, window, webview, favicon);
--                                    }
+                                     }
 -
 -                                    let new_tab_button = ui.add(Gui::toolbar_button("+"));
 -                                    new_tab_button.widget_info(|| {
@@ -1599,16 +1889,16 @@ index a8a5a481c..f7096b0d6 100644
                  *toolbar_height = Length::new(outer.response.rect.max.y);
              } else {
                  *toolbar_height = Length::default();
-@@ -669,7 +670,7 @@ impl Gui {
+@@ -669,7 +689,7 @@ impl Gui {
                  let tree_id_sent = webview
                      .accesskit_tree_id()
                      .is_none_or(|tree_id| self.sent_webview_accesskit_trees.contains(&tree_id));
 -                let can_take_focus = webview_active && webview.focused() && tree_id_sent;
-+                let can_take_focus = self.settings.is_none() && webview_active && webview.focused() && tree_id_sent;
++                let can_take_focus = self.settings.is_none() && !self.downloads_open && webview_active && webview.focused() && tree_id_sent;
                  let panel = WebViewWidget::new(
                      webview.clone(),
                      scale_factor,
-@@ -686,12 +687,14 @@ impl Gui {
+@@ -686,12 +706,14 @@ impl Gui {
              }
  
              let size = Size2D::new(webview_rect.width(), webview_rect.height()) * scale_factor;
@@ -1623,7 +1913,7 @@ index a8a5a481c..f7096b0d6 100644
                  webview.resize(PhysicalSize::new(size.width as u32, size.height as u32))
              }
  
-@@ -718,9 +721,18 @@ impl Gui {
+@@ -718,9 +740,18 @@ impl Gui {
                  .show(|ui| ui.add(Label::new(tooltip.text.clone()).extend()));
              }
  
@@ -1645,7 +1935,7 @@ index a8a5a481c..f7096b0d6 100644
                  ctx.layer_painter(LayerId::background()).add(PaintCallback {
                      rect: webview_rect,
                      callback: Arc::new(CallbackFn::new(move |info, painter| {
-@@ -733,6 +745,37 @@ impl Gui {
+@@ -733,6 +764,52 @@ impl Gui {
                      })),
                  });
              }
@@ -1657,7 +1947,7 @@ index a8a5a481c..f7096b0d6 100644
 +                    matches!(self.load_status, LoadStatus::Started | LoadStatus::HeadParsed));
 +            }
 +            self.scrollbar_tracks = [None; 2];
-+            if self.settings.is_none() && !empty_load && !headed_window.is_fullscreen_from_document() &&
++            if self.settings.is_none() && !self.downloads_open && !empty_load && !headed_window.is_fullscreen_from_document() &&
 +                let Some(view) = window.active_webview() &&
 +                let Some(metrics) = view.scrollbar_metrics()
 +            {
@@ -1666,6 +1956,21 @@ index a8a5a481c..f7096b0d6 100644
 +                        if axis == 1 { view.move_scrollbar(0.0,delta); }
 +                        else { view.move_scrollbar(delta,0.0); }
 +                    }
++                }
++            }
++            if self.settings.is_none() && !headed_window.is_fullscreen_from_document() &&
++                let Some(id) = servo::browser_settings::downloads::latest_offer() &&
++                id > self.last_download
++            {
++                self.last_download = id;
++                self.downloads_open = true;
++            }
++            if self.downloads_open {
++                self.webview_widget_focused = false;
++                if download_panel::show(ctx.ctx()) {
++                    self.downloads_open = false;
++                    self.webview_widget_focused = true;
++                    ctx.ctx().request_repaint();
 +                }
 +            }
 +            if let Some(panel) = &mut self.settings {
@@ -1683,7 +1988,7 @@ index a8a5a481c..f7096b0d6 100644
          });
  
          // If any egui widget requested a repaint, also request a repaint for our
-@@ -784,7 +827,7 @@ impl Gui {
+@@ -784,7 +861,7 @@ impl Gui {
  
          let current_url_string = window
              .active_webview()
@@ -1692,7 +1997,7 @@ index a8a5a481c..f7096b0d6 100644
          match current_url_string {
              Some(location) if location != self.location => {
                  self.location = location;
-@@ -806,6 +849,13 @@ impl Gui {
+@@ -806,6 +883,13 @@ impl Gui {
          // being reflected in the location bar.
          if status_changed {
              self.location_dirty = false;
@@ -1707,7 +2012,7 @@ index a8a5a481c..f7096b0d6 100644
  
          status_changed
 diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
-index 336506242..9f26c97db 100644
+index 336506242..8ff7ecf98 100644
 --- a/ports/servoshell/desktop/headed_window.rs
 +++ b/ports/servoshell/desktop/headed_window.rs
 @@ -35,7 +35,9 @@ use winit::event::{
@@ -1876,11 +2181,22 @@ index 336506242..9f26c97db 100644
          let should_forward_mouse_event_to_egui = || {
              // If a dialog is showing, it always captures all mouse events.
              if window
-@@ -667,7 +719,19 @@ impl HeadedWindow {
+@@ -667,7 +719,30 @@ impl HeadedWindow {
                  window.queue_user_interface_command(UserInterfaceCommand::Back);
                  consumed = true;
              },
 -            WindowEvent::KeyboardInput { .. } if self.gui.borrow().webview_widget_focused() => {
++            WindowEvent::KeyboardInput { ref event, .. }
++                if !modal && !self.is_fullscreen_from_document() &&
++                    event.physical_key == PhysicalKey::Code(KeyCode::KeyJ) &&
++                    keyboard_modifiers_from_winit_modifiers(self.modifiers_state.get()) == CMD_OR_CONTROL =>
++            {
++                if event.state == ElementState::Pressed && !event.repeat {
++                    self.gui.borrow_mut().open_downloads();
++                    self.winit_window.request_redraw();
++                }
++                consumed = true;
++            },
 +            WindowEvent::KeyboardInput { ref event, .. } if !modal && self.tab_shortcut(event, &window) => {
 +                consumed = true;
 +            },
@@ -1897,7 +2213,7 @@ index 336506242..9f26c97db 100644
                  // Keyboard events should go to the WebView unless some other GUI
                  // component has keyboard focus.
                  //
-@@ -679,6 +743,7 @@ impl HeadedWindow {
+@@ -679,6 +754,7 @@ impl HeadedWindow {
                      state.set_window_has_focus(window.clone(), *focused);
  
                      if !focused {
@@ -1905,7 +2221,7 @@ index 336506242..9f26c97db 100644
                          // If the window lost focus, update the gui so that if focus is in web
                          // contents the webview widget can surrender focus to avoid a crash in
                          // accesskit when on_window_event() is called below.
-@@ -712,6 +777,13 @@ impl HeadedWindow {
+@@ -712,6 +788,13 @@ impl HeadedWindow {
              },
          }
  
@@ -1919,7 +2235,7 @@ index 336506242..9f26c97db 100644
          if !consumed && let Some(webview) = window.active_webview() {
              match event {
                  WindowEvent::KeyboardInput { event, .. } => {
-@@ -738,6 +810,7 @@ impl HeadedWindow {
+@@ -738,6 +821,7 @@ impl HeadedWindow {
                      }
                  },
                  WindowEvent::MouseWheel { delta, .. } => {
@@ -1927,7 +2243,7 @@ index 336506242..9f26c97db 100644
                      let (delta_x, delta_y, mode) = match delta {
                          MouseScrollDelta::LineDelta(delta_x, delta_y) => (
                              (delta_x * LINE_WIDTH) as f64,
-@@ -757,11 +830,14 @@ impl HeadedWindow {
+@@ -757,11 +841,14 @@ impl HeadedWindow {
                          mode,
                      };
                      let point = self.webview_relative_mouse_point.get();
@@ -1944,7 +2260,7 @@ index 336506242..9f26c97db 100644
                  },
                  WindowEvent::Touch(touch) => {
                      webview.notify_input_event(InputEvent::Touch(TouchEvent::new(
-@@ -781,10 +857,14 @@ impl HeadedWindow {
+@@ -781,10 +868,14 @@ impl HeadedWindow {
                      window.schedule_close();
                  },
                  WindowEvent::ThemeChanged(theme) => {
@@ -1963,7 +2279,7 @@ index 336506242..9f26c97db 100644
                  },
                  WindowEvent::Ime(ime) => match ime {
                      Ime::Enabled => {
-@@ -929,6 +1009,7 @@ impl PlatformWindow for HeadedWindow {
+@@ -929,6 +1020,7 @@ impl PlatformWindow for HeadedWindow {
                      .or_else(|| webview.url().map(|url| url.to_string()))
              })
              .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());
@@ -2031,7 +2347,7 @@ index d10930edc..b1057e293 100644
  
  fn is_domain_like(s: &str) -> bool {
 diff --git a/ports/servoshell/platform/windows/servoshell.exe.manifest b/ports/servoshell/platform/windows/servoshell.exe.manifest
-index 6ac6e691e..ee2796426 100644
+index 6ac6e691e..4d67f3f42 100644
 --- a/ports/servoshell/platform/windows/servoshell.exe.manifest
 +++ b/ports/servoshell/platform/windows/servoshell.exe.manifest
 @@ -3,8 +3,8 @@
@@ -2041,12 +2357,12 @@ index 6ac6e691e..ee2796426 100644
 -                    name="servo.ServoShell"
 -                    version="0.9.0.0"/>
 +                    name="Nautilus.Browser"
-+                    version="0.13.0.0"/>
++                    version="0.14.0.0"/>
  
    <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
      <application>
 diff --git a/ports/servoshell/prefs.rs b/ports/servoshell/prefs.rs
-index e557d8a36..aec4f2c1a 100644
+index e557d8a36..5337180da 100644
 --- a/ports/servoshell/prefs.rs
 +++ b/ports/servoshell/prefs.rs
 @@ -35,9 +35,6 @@ pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
@@ -2124,7 +2440,7 @@ index e557d8a36..aec4f2c1a 100644
  // Newlines in comments are intentional to have the right formatting for the help message.
  struct CmdArgs {
 +    /// Engine memory and parallelism policy for this session.
-+    #[bpaf(argument("ultra|eco|balanced|speed"))]
++    #[bpaf(argument("potato|eco|balanced|speed"))]
 +    mode: Option<crate::nautilus::Mode>,
 +
      /// Background Hang Monitor enabled.
@@ -2261,7 +2577,7 @@ index 10c3c3e10..c440c4c64 100644
  
      fn show_embedder_control(&self, webview: WebView, embedder_control: EmbedderControl) {
 diff --git a/ports/servoshell/window.rs b/ports/servoshell/window.rs
-index f6c0785d1..8e7b44a31 100644
+index f6c0785d1..f802f28db 100644
 --- a/ports/servoshell/window.rs
 +++ b/ports/servoshell/window.rs
 @@ -65,6 +65,7 @@ impl ServoShellWindowId {
@@ -2272,17 +2588,18 @@ index f6c0785d1..8e7b44a31 100644
      webview_collection: RefCell<WebViewCollection>,
      /// A handle to the [`PlatformWindow`] that servoshell is rendering in.
      platform_window: Rc<dyn PlatformWindow>,
-@@ -75,6 +76,9 @@ pub(crate) struct ServoShellWindow {
+@@ -75,6 +76,10 @@ pub(crate) struct ServoShellWindow {
      /// Whether or not Servo needs to repaint its display. Currently this is global
      /// because every `WebView` shares a `RenderingContext`.
      needs_repaint: Cell<bool>,
 +    // The offscreen page texture survives toolbar-only animation frames.
 +    content_dirty: Cell<bool>,
++    download_revision: Cell<u64>,
 +    dark_sites: Cell<bool>,
      /// List of webviews that have favicon textures which are not yet uploaded
      /// to the GPU by egui.
      pending_favicon_loads: RefCell<Vec<WebViewId>>,
-@@ -90,11 +94,14 @@ pub(crate) enum TopLevelWebViewCreationRequest {
+@@ -90,11 +95,15 @@ pub(crate) enum TopLevelWebViewCreationRequest {
  impl ServoShellWindow {
      pub(crate) fn new(platform_window: Rc<dyn PlatformWindow>) -> Self {
          Self {
@@ -2293,11 +2610,12 @@ index f6c0785d1..8e7b44a31 100644
              needs_update: Default::default(),
              needs_repaint: Default::default(),
 +            content_dirty: Cell::new(true),
++            download_revision: Cell::new(0),
 +            dark_sites: Cell::new(servo::browser_settings::current().dark_sites),
              pending_favicon_loads: Default::default(),
              pending_commands: Default::default(),
          }
-@@ -183,6 +190,15 @@ impl ServoShellWindow {
+@@ -183,6 +192,15 @@ impl ServoShellWindow {
          self.needs_update.set(true);
      }
  
@@ -2313,7 +2631,7 @@ index f6c0785d1..8e7b44a31 100644
      pub(crate) fn set_needs_repaint(&self) {
          self.needs_repaint.set(true)
      }
-@@ -197,7 +213,10 @@ impl ServoShellWindow {
+@@ -197,7 +215,10 @@ impl ServoShellWindow {
      }
  
      pub(crate) fn add_webview(&self, webview: WebView) {
@@ -2325,7 +2643,7 @@ index f6c0785d1..8e7b44a31 100644
          self.webview_collection.borrow_mut().add(webview);
          self.set_needs_update();
          self.set_needs_repaint();
-@@ -224,6 +243,8 @@ impl ServoShellWindow {
+@@ -224,6 +245,8 @@ impl ServoShellWindow {
      }
  
      pub(crate) fn activate_webview(&self, webview_id: WebViewId) {
@@ -2334,7 +2652,7 @@ index f6c0785d1..8e7b44a31 100644
          self.webview_collection
              .borrow_mut()
              .activate_webview(webview_id);
-@@ -232,21 +253,22 @@ impl ServoShellWindow {
+@@ -232,21 +255,26 @@ impl ServoShellWindow {
  
      #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
      pub(crate) fn activate_webview_by_index(&self, index_to_activate: usize) {
@@ -2355,6 +2673,10 @@ index f6c0785d1..8e7b44a31 100644
      }
  
      pub(crate) fn update_and_request_repaint_if_necessary(&self, state: &RunningAppState) {
++        let revision = servo::browser_settings::downloads::revision();
++        if self.download_revision.replace(revision) != revision {
++            self.set_needs_repaint();
++        }
 +        let dark = servo::browser_settings::current().dark_sites;
 +        if self.dark_sites.replace(dark) != dark {
 +            let theme = if dark { servo::Theme::Dark } else { self.platform_window.theme() };
@@ -2364,7 +2686,7 @@ index f6c0785d1..8e7b44a31 100644
          let updated_user_interface = self.needs_update.take() &&
              self.platform_window
                  .update_user_interface_state(state, self);
-@@ -268,6 +290,7 @@ impl ServoShellWindow {
+@@ -268,6 +296,7 @@ impl ServoShellWindow {
          if webview_collection.remove(webview_id).is_none() {
              return;
          }
@@ -2372,7 +2694,7 @@ index f6c0785d1..8e7b44a31 100644
          self.platform_window
              .dismiss_embedder_controls_for_webview(webview_id);
  
-@@ -349,7 +372,7 @@ impl ServoShellWindow {
+@@ -349,7 +378,7 @@ impl ServoShellWindow {
                      self.set_needs_update();
                      let Some(url) = location_bar_input_to_url(
                          &location.clone(),
@@ -2381,7 +2703,7 @@ index f6c0785d1..8e7b44a31 100644
                      ) else {
                          warn!("failed to parse location");
                          break;
-@@ -390,10 +413,8 @@ impl ServoShellWindow {
+@@ -390,10 +419,8 @@ impl ServoShellWindow {
                          TopLevelWebViewCreationRequest::WithUrl(url),
                      );
                  },
