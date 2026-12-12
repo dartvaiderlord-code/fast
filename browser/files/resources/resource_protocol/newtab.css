@@ -115,7 +115,7 @@ dialog button { padding: 7px 12px; font-size: 14px; }
 #themes [data-value=day] i { background: linear-gradient(155deg,#fff,#b0e8e6); }
 #edit-list button:first-child { text-align: left; flex: 1; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 #edit-list button:first-child:hover { background: var(--glass); }
-#edit-list button:first-child:after { content: "Изменить"; float: right; color: var(--muted); font-size: 12px; margin-top: 2px; }
+#edit-list button:first-child:after { content: attr(data-edit); float: right; color: var(--muted); font-size: 12px; margin-top: 2px; }
 #edit-list button:last-child:hover { color: #fc8191; }
 #editor { margin-top: 12px; }
 dialog input, select { display: block; width: 100%; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); margin-bottom: 9px; }
@@ -134,8 +134,13 @@ dialog { width: 470px; padding-top: 0; }
 dialog header { position: sticky; top: 0; background: var(--surface); z-index: 1; padding: 17px 0 10px; border-bottom: 1px solid var(--line); }
 .checks { display: flex; flex-direction: column; gap: 9px; margin: 15px 0; }
 .checks label { display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 14px; }
-.checks input { appearance: none; display: inline-block; width: 34px; height: 20px; border: 1px solid var(--line); padding: 0; margin: 0; border-radius: 20px; background: radial-gradient(circle 7px at 9px 9px, var(--muted) 91%, transparent 100%) var(--glass); cursor: pointer; }
-.checks input:checked { background: radial-gradient(circle 7px at 23px 9px, #142536 91%, transparent 100%) var(--active); }
+.checks label { position: relative; }
+.checks input { position: absolute; left: 0; width: 34px; height: 20px; opacity: 0; padding: 0; margin: 0; cursor: pointer; }
+.checks i { display: block; flex: 0 0 34px; height: 20px; border: 1px solid var(--line); border-radius: 20px; background: var(--glass); pointer-events: none; }
+.checks i::before { content: ""; display: block; width: 14px; height: 14px; margin: 2px; border-radius: 50%; background: var(--muted); transition: transform .12s ease-out; }
+.checks input:checked + i { background: var(--active); }
+.checks input:checked + i::before { transform: translateX(14px); background: #142536; }
+.checks input:focus-visible + i { outline: 2px solid var(--active); outline-offset: 2px; }
 #pages { padding: 11px 14px; background: var(--glass); border-radius: 14px; font-size: 14px; }
 #pages summary { cursor: pointer; }
 #pages form { margin-top: 14px; }

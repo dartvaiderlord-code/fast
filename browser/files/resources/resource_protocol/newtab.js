@@ -162,6 +162,7 @@
       make("span", name, link);
       const row = make("div", "", $("edit-list"));
       const rename = make("button", name, row);
+      rename.dataset.edit = t("Изменить");
       rename.title = t("Изменить") + " · " + href;
       rename.onclick = () => edit(index);
       const del = make("button", "×", row);
