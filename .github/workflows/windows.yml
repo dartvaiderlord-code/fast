@@ -122,6 +122,15 @@ jobs:
       - name: Check form submission and WebM playback in every mode
         if: ${{ !cancelled() }}
         run: python tests/nautilus/packaged.py package/Nautilus.exe media
+      - name: Verify startup, search provider, tab suspension and session recovery
+        if: ${{ !cancelled() }}
+        run: python tests/nautilus/session.py package/Nautilus.exe
+      - name: Decode direct MP4 and separate audio and video tracks
+        if: ${{ !cancelled() }}
+        run: python tests/nautilus/streams.py package/Nautilus.exe
+      - name: Exercise the Steam player and inspect YouTube availability
+        if: ${{ !cancelled() }}
+        run: python tests/nautilus/video.py package/Nautilus.exe
       - name: Compare with Nautilus 0.9.0 and check reported pages
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -134,7 +143,10 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: Nautilus-ui
-          path: screens/*.png
+          path: |
+            screens/*.png
+            trailer*.png
+            youtube.png
           if-no-files-found: ignore
       - uses: actions/download-artifact@v4
         if: ${{ !cancelled() && inputs.compare_rusty }}

@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 3c6efb3..40459ff 100644
+index 3c6efb3b3..40459ffbe 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -10475,8 +10475,6 @@ dependencies = [
@@ -12,7 +12,7 @@ index 3c6efb3..40459ff 100644
   "app_units",
   "arrayvec",
 diff --git a/Cargo.toml b/Cargo.toml
-index c4ef675..e0b21db 100644
+index c4ef675a4..e0b21db2a 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -10,7 +10,7 @@ members = [
@@ -33,7 +33,7 @@ index c4ef675..e0b21db 100644
  # crate, add that here. Use the form:
  #
 diff --git a/components/config/lib.rs b/components/config/lib.rs
-index 8f3db0d..48d48cd 100644
+index 8f3db0d58..48d48cdf2 100644
 --- a/components/config/lib.rs
 +++ b/components/config/lib.rs
 @@ -13,3 +13,5 @@
@@ -43,7 +43,7 @@ index 8f3db0d..48d48cd 100644
 +
 +pub mod nautilus;
 diff --git a/components/config/prefs.rs b/components/config/prefs.rs
-index 290d734..0776d0f 100644
+index 290d7348d..0776d0f4b 100644
 --- a/components/config/prefs.rs
 +++ b/components/config/prefs.rs
 @@ -272,6 +272,8 @@ pub struct Preferences {
@@ -63,14 +63,58 @@ index 290d734..0776d0f 100644
              gfx_text_antialiasing_enabled: true,
              gfx_subpixel_text_antialiasing_enabled: true,
              gfx_texture_swizzling_enabled: true,
+diff --git a/components/media/servo-media/lib.rs b/components/media/servo-media/lib.rs
+index b0833ada8..091cd2cac 100644
+--- a/components/media/servo-media/lib.rs
++++ b/components/media/servo-media/lib.rs
+@@ -30,6 +30,8 @@ pub struct ServoMedia(Box<dyn Backend>);
+ 
+ static INSTANCE: OnceLock<Arc<ServoMedia>> = OnceLock::new();
+ 
++static DEFERRED: OnceLock<fn() -> Box<dyn Backend>> = OnceLock::new();
++
+ pub trait BackendInit {
+     fn init() -> Box<dyn Backend>;
+ }
+@@ -107,7 +109,20 @@ impl ServoMedia {
+         thread::spawn(move || INSTANCE.get_or_init(|| Arc::new(ServoMedia(backend_factory()))));
+     }
+ 
++    /// Register a backend whose plugins are only needed at first media use.
++    pub fn defer_backend(factory: fn() -> Box<dyn Backend>) {
++        let _ = DEFERRED.set(factory);
++    }
++
++    /// Activity notifications cannot affect media before a backend exists.
++    pub fn initialized() -> Option<&'static ServoMedia> {
++        INSTANCE.get().map(Arc::as_ref)
++    }
++
+     pub fn get() -> Arc<ServoMedia> {
++        if let Some(factory) = DEFERRED.get() {
++            return INSTANCE.get_or_init(|| Arc::new(ServoMedia(factory()))).clone();
++        }
+         INSTANCE.wait().clone()
+     }
+ }
 diff --git a/components/paint/paint.rs b/components/paint/paint.rs
-index d8c298c..4ff7d85 100644
+index d8c298c7c..fdd7ecb6e 100644
 --- a/components/paint/paint.rs
 +++ b/components/paint/paint.rs
-@@ -856,6 +856,16 @@ impl Paint {
+@@ -856,6 +856,26 @@ impl Paint {
              .notify_input_event(webview_id, event)
      }
  
++    pub fn has_painted_content(&self, id: WebViewId) -> bool {
++        let Some(painter) = self.maybe_painter(id.into()) else { return false };
++        let Some(renderer) = painter.webview_renderer(id) else { return false };
++        renderer.root_pipeline_id
++            .and_then(|pipeline| renderer.pipelines.get(&pipeline))
++            .is_some_and(|details| {
++                details.first_contentful_paint_metric == crate::painter::PaintMetricState::Sent
++            })
++    }
++
 +    pub fn scrollbar_metrics(&self, id: WebViewId) -> Option<[[f32;3];2]> {
 +        self.maybe_painter(id.into())?.webview_renderer(id)?.scrollbar_metrics()
 +    }
@@ -85,7 +129,7 @@ index d8c298c..4ff7d85 100644
          if self.shutdown_state() != ShutdownState::NotShuttingDown {
              return;
 diff --git a/components/paint/painter.rs b/components/paint/painter.rs
-index 4a4ba11..398193c 100644
+index 4a4ba1141..398193c38 100644
 --- a/components/paint/painter.rs
 +++ b/components/paint/painter.rs
 @@ -230,6 +230,13 @@ impl Painter {
@@ -117,7 +161,7 @@ index 4a4ba11..398193c 100644
                  clear_color,
                  upload_method,
 diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
-index dec67be..4b00cd3 100644
+index dec67be85..4b00cd3c0 100644
 --- a/components/paint/webview_renderer.rs
 +++ b/components/paint/webview_renderer.rs
 @@ -103,6 +103,7 @@ pub(crate) struct WebViewRenderer {
@@ -194,8 +238,43 @@ index dec67be..4b00cd3 100644
 +        painter.webview_renderer_mut(self.0).is_some_and(WebViewRenderer::advance_wheel)
 +    }
 +}
+diff --git a/components/script/dom/document/document.rs b/components/script/dom/document/document.rs
+index d8df9ba0c..17a056b05 100644
+--- a/components/script/dom/document/document.rs
++++ b/components/script/dom/document/document.rs
+@@ -1170,7 +1170,7 @@ impl Document {
+ 
+         // Set the document's activity level, reflow if necessary, and suspend or resume timers.
+         self.activity.set(activity);
+-        let media = ServoMedia::get();
++        let media = ServoMedia::initialized();
+         let pipeline_id = self.window().pipeline_id();
+         let client_context_id =
+             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
+@@ -1179,7 +1179,9 @@ impl Document {
+             if !self.window_detached() {
+                 self.window().suspend(cx);
+             }
+-            media.suspend(&client_context_id);
++            if let Some(media) = media {
++                media.suspend(&client_context_id);
++            }
+             return;
+         }
+ 
+@@ -1191,7 +1193,9 @@ impl Document {
+         self.notify_embedder_favicon();
+         self.dirty_all_nodes(cx.no_gc());
+         self.window().resume(cx);
+-        media.resume(&client_context_id);
++        if let Some(media) = media {
++            media.resume(&client_context_id);
++        }
+ 
+         if self.ready_state.get() != DocumentReadyState::Complete {
+             return;
 diff --git a/components/script/dom/element/element.rs b/components/script/dom/element/element.rs
-index 7b5d850..56e10f8 100644
+index 7b5d85030..56e10f88a 100644
 --- a/components/script/dom/element/element.rs
 +++ b/components/script/dom/element/element.rs
 @@ -89,8 +89,8 @@ use crate::dom::bindings::cell::AtomicSafeBorrowMut;
@@ -340,7 +419,7 @@ index 7b5d850..56e10f8 100644
              local_name!("id") => {
                  // https://dom.spec.whatwg.org/#ref-for-concept-element-attributes-change-ext%E2%91%A2
 diff --git a/components/script/dom/html/form_controls/htmlformelement.rs b/components/script/dom/html/form_controls/htmlformelement.rs
-index c329db9..a2a38ae 100644
+index c329db9ba..a2a38aec8 100644
 --- a/components/script/dom/html/form_controls/htmlformelement.rs
 +++ b/components/script/dom/html/form_controls/htmlformelement.rs
 @@ -76,6 +76,7 @@ use crate::dom::html::htmlobjectelement::HTMLObjectElement;
@@ -399,7 +478,7 @@ index c329db9..a2a38ae 100644
              ("http", FormMethod::Get) | ("https", FormMethod::Get) | ("data", FormMethod::Get) => {
                  load_data
 diff --git a/components/script/dom/storage/storage.rs b/components/script/dom/storage/storage.rs
-index da8ade1..9a71350 100644
+index da8ade1e3..9a7135076 100644
 --- a/components/script/dom/storage/storage.rs
 +++ b/components/script/dom/storage/storage.rs
 @@ -55,7 +55,13 @@ impl Storage {
@@ -430,8 +509,35 @@ index da8ade1..9a71350 100644
                  if changed {
                      self.broadcast_change_notification(Some(name), old_value, Some(value));
                  }
+diff --git a/components/script/dom/userscripts.rs b/components/script/dom/userscripts.rs
+index fc84f5454..2d305ef3d 100644
+--- a/components/script/dom/userscripts.rs
++++ b/components/script/dom/userscripts.rs
+@@ -11,7 +11,21 @@ use crate::realms::enter_auto_realm;
+ 
+ pub(crate) fn load_script(head: &HTMLHeadElement) {
+     let doc = head.owner_document();
+-    let userscripts = doc.window().userscripts().to_owned();
++    let mut userscripts = doc.window().userscripts().to_owned();
++    // Run in the page's normal realm, without shell or network privileges.
++    let url = doc.window().get_url();
++    if doc.window().is_top_level() &&
++        url.scheme() == "https" &&
++        matches!(
++            url.as_url().host_str(),
++            Some("store.steampowered.com" | "www.youtube.com" | "youtube.com" | "m.youtube.com")
++        )
++    {
++        userscripts.push(embedder_traits::user_contents::UserScript::new(
++            include_str!("site-media.js").to_owned(),
++            None,
++        ));
++    }
+     if userscripts.is_empty() {
+         return;
+     }
 diff --git a/components/script/dom/window/window.rs b/components/script/dom/window/window.rs
-index 8627df2..11ff09d 100644
+index 8627df2b1..11ff09dc8 100644
 --- a/components/script/dom/window/window.rs
 +++ b/components/script/dom/window/window.rs
 @@ -1693,7 +1693,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
@@ -455,7 +561,7 @@ index 8627df2..11ff09d 100644
      pub(crate) fn is_top_level(&self) -> bool {
          self.parent_info.is_none()
 diff --git a/components/script/layout_dom/servo_dangerous_style_element.rs b/components/script/layout_dom/servo_dangerous_style_element.rs
-index 1ec06c0..43bd3ce 100644
+index 1ec06c008..43bd3ce78 100644
 --- a/components/script/layout_dom/servo_dangerous_style_element.rs
 +++ b/components/script/layout_dom/servo_dangerous_style_element.rs
 @@ -798,6 +798,8 @@ impl<'dom> ::selectors::Element for ServoDangerousStyleElement<'dom> {
@@ -468,7 +574,7 @@ index 1ec06c0..43bd3ce 100644
              NonTSPseudoClass::ServoNonZeroBorder => !matches!(
                  self.element
 diff --git a/components/script_bindings/codegen/Bindings.conf b/components/script_bindings/codegen/Bindings.conf
-index 8c9c17a..b6654be 100644
+index 8c9c17aa7..b6654be1d 100644
 --- a/components/script_bindings/codegen/Bindings.conf
 +++ b/components/script_bindings/codegen/Bindings.conf
 @@ -429,6 +429,7 @@ DOMInterfaces = {
@@ -480,7 +586,7 @@ index 8c9c17a..b6654be 100644
          'ClassList',
          'ClientHeight',
 diff --git a/components/script_bindings/webidls/Element.webidl b/components/script_bindings/webidls/Element.webidl
-index f7a5ee3..0e44a9e 100644
+index f7a5ee381..0e44a9e0c 100644
 --- a/components/script_bindings/webidls/Element.webidl
 +++ b/components/script_bindings/webidls/Element.webidl
 @@ -100,6 +100,7 @@ dictionary ShadowRootInit {
@@ -508,7 +614,7 @@ index f7a5ee3..0e44a9e 100644
  dictionary ScrollIntoViewOptions : ScrollOptions {
    ScrollLogicalPosition block = "start";
 diff --git a/components/servo/lib.rs b/components/servo/lib.rs
-index 71e2d2f..7ede3f6 100644
+index 71e2d2f13..7ede3f677 100644
 --- a/components/servo/lib.rs
 +++ b/components/servo/lib.rs
 @@ -95,6 +95,7 @@ pub use servo_base::generic_channel::GenericSender;
@@ -519,14 +625,36 @@ index 71e2d2f..7ede3f6 100644
  pub use servo_config::{opts, pref, prefs};
  pub use servo_geometry::{
      DeviceIndependentIntRect, DeviceIndependentPixel, convert_rect_to_css_pixel,
+diff --git a/components/servo/servo.rs b/components/servo/servo.rs
+index 702b156d6..f5a0d19af 100644
+--- a/components/servo/servo.rs
++++ b/components/servo/servo.rs
+@@ -128,7 +128,11 @@ mod media_platform {
+ 
+     #[cfg(any(windows, target_os = "macos"))]
+     pub fn init() {
+-        ServoMedia::init_with_backend(|| {
++        #[cfg(windows)]
++        let init = ServoMedia::defer_backend;
++        #[cfg(not(windows))]
++        let init = ServoMedia::init_with_backend;
++        init(|| {
+             use servo_media::BackendInit;
+ 
+             let mut plugin_dir = std::env::current_exe().unwrap();
 diff --git a/components/servo/webview.rs b/components/servo/webview.rs
-index ac17939..479af2b 100644
+index ac17939e8..f8232cb1a 100644
 --- a/components/servo/webview.rs
 +++ b/components/servo/webview.rs
-@@ -617,6 +617,16 @@ impl WebView {
+@@ -617,6 +617,21 @@ impl WebView {
          traversal_id
      }
  
++    /// True once the current root document has painted content.
++    pub fn has_painted_content(&self) -> bool {
++        self.servo().paint().has_painted_content(self.id())
++    }
++
 +    /// Current scrollbar positions, ranges and viewport dimensions in CSS pixels.
 +    pub fn scrollbar_metrics(&self) -> Option<[[f32;3];2]> {
 +        self.servo().paint().scrollbar_metrics(self.id())
@@ -541,7 +669,7 @@ index ac17939..479af2b 100644
      /// given `scroll` destination.
      pub fn notify_scroll_event(&self, scroll: Scroll, point: WebViewPoint) {
 diff --git a/components/shared/paint/display_list.rs b/components/shared/paint/display_list.rs
-index c244777..85881d6 100644
+index c244777f5..85881d67a 100644
 --- a/components/shared/paint/display_list.rs
 +++ b/components/shared/paint/display_list.rs
 @@ -568,6 +568,22 @@ impl ScrollTree {
@@ -568,7 +696,7 @@ index c244777..85881d6 100644
      /// for the scroll node with the given [`ExternalScrollId`].
      /// Used by the compositor at pan-start to decide the axis-lock policy.
 diff --git a/ports/servoshell/Cargo.toml b/ports/servoshell/Cargo.toml
-index a534ce0..a940b68 100644
+index a534ce05b..a940b6811 100644
 --- a/ports/servoshell/Cargo.toml
 +++ b/ports/servoshell/Cargo.toml
 @@ -27,10 +27,10 @@ workspace = true
@@ -586,7 +714,7 @@ index a534ce0..a940b68 100644
  [features]
  # Don't add new features to `default` directly. Add to `default_base` instead.
 diff --git a/ports/servoshell/build.rs b/ports/servoshell/build.rs
-index 09a71d3..4ed22d4 100644
+index 09a71d34f..4ed22d469 100644
 --- a/ports/servoshell/build.rs
 +++ b/ports/servoshell/build.rs
 @@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
@@ -599,7 +727,7 @@ index 09a71d3..4ed22d4 100644
              res.compile().unwrap();
          }
 diff --git a/ports/servoshell/desktop/app.rs b/ports/servoshell/desktop/app.rs
-index 45ae22d..e8350fc 100644
+index 45ae22d45..e8350fcf5 100644
 --- a/ports/servoshell/desktop/app.rs
 +++ b/ports/servoshell/desktop/app.rs
 @@ -46,6 +46,7 @@ pub struct App {
@@ -657,7 +785,7 @@ index 45ae22d..e8350fc 100644
      }
  
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
-index a8a5a48..0aa4c0b 100644
+index a8a5a481c..e1a8328a8 100644
 --- a/ports/servoshell/desktop/gui.rs
 +++ b/ports/servoshell/desktop/gui.rs
 @@ -25,8 +25,7 @@ use dpi::PhysicalSize;
@@ -1253,12 +1381,15 @@ index a8a5a48..0aa4c0b 100644
                  *toolbar_height = Length::new(outer.response.rect.max.y);
              } else {
                  *toolbar_height = Length::default();
-@@ -720,7 +691,11 @@ impl Gui {
+@@ -720,7 +691,14 @@ impl Gui {
  
              window.repaint_webviews();
  
 -            if let Some(render_to_parent) = rendering_context.render_to_parent_callback() {
-+            if matches!(self.load_status, LoadStatus::Started) && !headed_window.is_fullscreen_from_document() {
++            let empty_load = matches!(self.load_status, LoadStatus::Started) ||
++                (matches!(self.load_status, LoadStatus::HeadParsed) &&
++                    !window.active_webview().is_some_and(|v| v.has_painted_content()));
++            if empty_load && !headed_window.is_fullscreen_from_document() {
 +                let [r,g,b] = servo::browser_settings::current().background();
 +                ctx.layer_painter(LayerId::background()).rect_filled(
 +                    webview_rect, 0, egui::Color32::from_rgb(r,g,b));
@@ -1266,11 +1397,11 @@ index a8a5a48..0aa4c0b 100644
                  ctx.layer_painter(LayerId::background()).add(PaintCallback {
                      rect: webview_rect,
                      callback: Arc::new(CallbackFn::new(move |info, painter| {
-@@ -733,6 +708,17 @@ impl Gui {
+@@ -733,6 +711,17 @@ impl Gui {
                      })),
                  });
              }
-+            if !headed_window.is_fullscreen_from_document() &&
++            if !empty_load && !headed_window.is_fullscreen_from_document() &&
 +                let Some(view) = window.active_webview() &&
 +                let Some(metrics) = view.scrollbar_metrics()
 +            {
@@ -1284,7 +1415,7 @@ index a8a5a48..0aa4c0b 100644
          });
  
          // If any egui widget requested a repaint, also request a repaint for our
-@@ -784,7 +770,7 @@ impl Gui {
+@@ -784,7 +773,7 @@ impl Gui {
  
          let current_url_string = window
              .active_webview()
@@ -1294,7 +1425,7 @@ index a8a5a48..0aa4c0b 100644
              Some(location) if location != self.location => {
                  self.location = location;
 diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
-index 3365062..5aca899 100644
+index 336506242..51f5308b5 100644
 --- a/ports/servoshell/desktop/headed_window.rs
 +++ b/ports/servoshell/desktop/headed_window.rs
 @@ -35,7 +35,9 @@ use winit::event::{
@@ -1308,8 +1439,12 @@ index 3365062..5aca899 100644
  #[cfg(target_os = "linux")]
  use winit::platform::wayland::WindowAttributesExtWayland;
  #[cfg(any(target_os = "linux", target_os = "windows"))]
-@@ -60,7 +62,7 @@ use crate::window::{
-     ServoShellWindowId, TopLevelWebViewCreationRequest,
+@@ -57,10 +59,10 @@ use crate::prefs::ServoShellPreferences;
+ use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
+ use crate::window::{
+     LINE_HEIGHT, LINE_WIDTH, MIN_WINDOW_INNER_SIZE, PlatformWindow, ServoShellWindow,
+-    ServoShellWindowId, TopLevelWebViewCreationRequest,
++    ServoShellWindowId,
  };
  
 -pub(crate) const INITIAL_WINDOW_TITLE: &str = "Servo";
@@ -1326,10 +1461,35 @@ index 3365062..5aca899 100644
              winit_window.set_window_icon(Some(load_icon(icon_bytes)));
          }
  
-@@ -298,6 +300,22 @@ impl HeadedWindow {
+@@ -298,6 +300,47 @@ impl HeadedWindow {
          &self.winit_window
      }
  
++    // Tab commands must also work while editing the native address field.
++    fn tab_shortcut(&self, event: &KeyEvent, window: &ServoShellWindow) -> bool {
++        if keyboard_modifiers_from_winit_modifiers(self.modifiers_state.get()) != CMD_OR_CONTROL {
++            return false;
++        }
++        let closing = match &event.logical_key {
++            LogicalKey::Character(key) if key.eq_ignore_ascii_case("w") => true,
++            LogicalKey::Character(key) if key.eq_ignore_ascii_case("t") => false,
++            LogicalKey::Character(key) if key.is_ascii() => return false,
++            _ if event.physical_key == PhysicalKey::Code(KeyCode::KeyW) => true,
++            _ if event.physical_key == PhysicalKey::Code(KeyCode::KeyT) => false,
++            _ => return false,
++        };
++        if event.state == ElementState::Pressed && !event.repeat {
++            if closing {
++                if let Some(index) = window.get_active_webview_index() {
++                    window.queue_user_interface_command(UserInterfaceCommand::CloseSlot(index));
++                }
++            } else {
++                window.queue_user_interface_command(UserInterfaceCommand::NewWebView);
++            }
++        }
++        true
++    }
++
 +    fn is_location_shortcut(&self, event: &KeyEvent) -> bool {
 +        let modifiers = keyboard_modifiers_from_winit_modifiers(self.modifiers_state.get());
 +        let (letter, physical) = if modifiers == CMD_OR_CONTROL {
@@ -1349,18 +1509,17 @@ index 3365062..5aca899 100644
      fn handle_keyboard_input(
          &self,
          state: Rc<RunningAppState>,
-@@ -422,7 +440,9 @@ impl HeadedWindow {
+@@ -421,9 +464,6 @@ impl HeadedWindow {
+ 
          let mut handled = true;
          ShortcutMatcher::from_event(key_event.event.clone())
-             .shortcut(CMD_OR_CONTROL, 'W', || {
+-            .shortcut(CMD_OR_CONTROL, 'W', || {
 -                window.close_webview(active_webview.id());
-+                if let Some(index) = window.get_active_webview_index() {
-+                    window.queue_user_interface_command(UserInterfaceCommand::CloseSlot(index));
-+                }
-             })
+-            })
              .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::F9), || {
                  active_webview.capture_webrender();
-@@ -475,19 +495,19 @@ impl HeadedWindow {
+             })
+@@ -475,30 +515,22 @@ impl HeadedWindow {
              .shortcut(CMD_OR_CONTROL, '8', || window.activate_webview_by_index(7))
              // Cmd/Ctrl 9 is a bit different in that it focuses the last tab instead of the 9th
              .shortcut(CMD_OR_CONTROL, '9', || {
@@ -1383,10 +1542,24 @@ index 3365062..5aca899 100644
                      window.activate_webview_by_index((index + len - 1) % len);
                  }
              })
-@@ -667,6 +687,15 @@ impl HeadedWindow {
+-            .shortcut(CMD_OR_CONTROL, 'T', || {
+-                let url = Url::parse("servo:newtab")
+-                    .expect("Should be able to unconditionally parse 'servo:newtab' as URL");
+-                window.create_and_activate_toplevel_webview(
+-                    state.clone(),
+-                    TopLevelWebViewCreationRequest::WithUrl(url),
+-                );
+-            })
+             .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
+             .otherwise(|| handled = false);
+         handled
+@@ -667,6 +699,18 @@ impl HeadedWindow {
                  window.queue_user_interface_command(UserInterfaceCommand::Back);
                  consumed = true;
              },
++            WindowEvent::KeyboardInput { ref event, .. } if self.tab_shortcut(event, &window) => {
++                consumed = true;
++            },
 +            WindowEvent::KeyboardInput { ref event, .. }
 +                if self.is_location_shortcut(event) && !self.is_fullscreen_from_document() =>
 +            {
@@ -1399,7 +1572,7 @@ index 3365062..5aca899 100644
              WindowEvent::KeyboardInput { .. } if self.gui.borrow().webview_widget_focused() => {
                  // Keyboard events should go to the WebView unless some other GUI
                  // component has keyboard focus.
-@@ -929,6 +958,7 @@ impl PlatformWindow for HeadedWindow {
+@@ -929,6 +973,7 @@ impl PlatformWindow for HeadedWindow {
                      .or_else(|| webview.url().map(|url| url.to_string()))
              })
              .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());
@@ -1408,7 +1581,7 @@ index 3365062..5aca899 100644
              self.winit_window.set_title(&title);
              *self.last_title.borrow_mut() = title;
 diff --git a/ports/servoshell/lib.rs b/ports/servoshell/lib.rs
-index 399e0c4..36aefcf 100644
+index 399e0c4fc..36aefcf58 100644
 --- a/ports/servoshell/lib.rs
 +++ b/ports/servoshell/lib.rs
 @@ -17,6 +17,9 @@ pub(crate) mod desktop;
@@ -1422,7 +1595,7 @@ index 399e0c4..36aefcf 100644
  mod prefs;
  #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 diff --git a/ports/servoshell/parser.rs b/ports/servoshell/parser.rs
-index d10930e..b1057e2 100644
+index d10930edc..b1057e293 100644
 --- a/ports/servoshell/parser.rs
 +++ b/ports/servoshell/parser.rs
 @@ -104,7 +104,8 @@ fn try_as_search_page(request: &str, searchpage: &str) -> Option<ServoUrl> {
@@ -1436,7 +1609,7 @@ index d10930e..b1057e2 100644
  
  fn is_domain_like(s: &str) -> bool {
 diff --git a/ports/servoshell/platform/windows/servoshell.exe.manifest b/ports/servoshell/platform/windows/servoshell.exe.manifest
-index 6ac6e69..becb26d 100644
+index 6ac6e691e..9fbbe64cf 100644
 --- a/ports/servoshell/platform/windows/servoshell.exe.manifest
 +++ b/ports/servoshell/platform/windows/servoshell.exe.manifest
 @@ -3,8 +3,8 @@
@@ -1446,12 +1619,12 @@ index 6ac6e69..becb26d 100644
 -                    name="servo.ServoShell"
 -                    version="0.9.0.0"/>
 +                    name="Nautilus.Browser"
-+                    version="0.10.0.0"/>
++                    version="0.11.0.0"/>
  
    <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
      <application>
 diff --git a/ports/servoshell/prefs.rs b/ports/servoshell/prefs.rs
-index e557d8a..3abf70a 100644
+index e557d8a36..3abf70ab3 100644
 --- a/ports/servoshell/prefs.rs
 +++ b/ports/servoshell/prefs.rs
 @@ -35,9 +35,6 @@ pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
@@ -1573,10 +1746,26 @@ index e557d8a..3abf70a 100644
          device_pixel_ratio_override: cmd_args.device_pixel_ratio,
          clean_shutdown: cmd_args.clean_shutdown,
 diff --git a/ports/servoshell/running_app_state.rs b/ports/servoshell/running_app_state.rs
-index 10c3c3e..a115b6b 100644
+index 10c3c3e10..610f6d61e 100644
 --- a/ports/servoshell/running_app_state.rs
 +++ b/ports/servoshell/running_app_state.rs
-@@ -179,7 +179,9 @@ pub(crate) enum UserInterfaceCommand {
+@@ -153,15 +153,6 @@ impl WebViewCollection {
+         }
+     }
+ 
+-    pub(crate) fn activate_webview_by_index(&mut self, index: usize) {
+-        let Some(webview_id) = self.creation_order.get(index) else {
+-            // Just ignore requests to activate unknown WebViews. This can happen by pressing
+-            // keyboard shortcuts in the interface.
+-            return;
+-        };
+-        self.activate_webview(*webview_id);
+-    }
+-
+     pub(crate) fn set_focused(&mut self, focused: bool) {
+         self.has_system_focus = focused;
+         if let Some(active) = self.active() {
+@@ -179,7 +170,9 @@ pub(crate) enum UserInterfaceCommand {
      Reload,
      ReloadAll,
      NewWebView,
@@ -1587,7 +1776,7 @@ index 10c3c3e..a115b6b 100644
      NewWindow(TopLevelWebViewCreationRequest),
  }
  
-@@ -210,6 +212,7 @@ pub(crate) struct RunningAppState {
+@@ -210,6 +203,7 @@ pub(crate) struct RunningAppState {
      pub(crate) webdriver_receiver: Option<Receiver<WebDriverCommandMsg>>,
  
      /// servoshell specific preferences created during startup of the application.
@@ -1595,7 +1784,7 @@ index 10c3c3e..a115b6b 100644
      pub(crate) servoshell_preferences: ServoShellPreferences,
  
      /// A handle to the Servo instance.
-@@ -289,6 +292,7 @@ impl RunningAppState {
+@@ -289,6 +283,7 @@ impl RunningAppState {
              webdriver_embedder_controls: Default::default(),
              pending_webdriver_events: Default::default(),
              webdriver_receiver,
@@ -1603,7 +1792,7 @@ index 10c3c3e..a115b6b 100644
              servoshell_preferences,
              servo,
              achieved_stable_image: Default::default(),
-@@ -431,11 +435,16 @@ impl RunningAppState {
+@@ -431,11 +426,16 @@ impl RunningAppState {
      /// Close any [`ServoShellWindow`] that doesn't have an open [`WebView`].
      fn close_empty_windows(&self) {
          let mut move_focus = false;
@@ -1620,7 +1809,7 @@ index 10c3c3e..a115b6b 100644
              if let Some(focused_window) = self.focused_window() &&
                  Rc::ptr_eq(window, &focused_window)
              {
-@@ -481,6 +490,9 @@ impl RunningAppState {
+@@ -481,6 +481,9 @@ impl RunningAppState {
          // We clone here to avoid a double borrow. User interface commands can update the list of windows.
          let windows: Vec<_> = self.windows.borrow().iter().cloned().collect();
          for window in windows {
@@ -1630,7 +1819,7 @@ index 10c3c3e..a115b6b 100644
              window.handle_interface_commands(self, create_platform_window);
          }
  
-@@ -806,6 +818,7 @@ impl WebViewDelegate for RunningAppState {
+@@ -806,6 +809,7 @@ impl WebViewDelegate for RunningAppState {
          self.window_for_webview(&webview).set_needs_update();
  
          if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
@@ -1639,7 +1828,7 @@ index 10c3c3e..a115b6b 100644
          }
      }
 diff --git a/ports/servoshell/window.rs b/ports/servoshell/window.rs
-index f6c0785..9d53447 100644
+index f6c0785d1..9d5344721 100644
 --- a/ports/servoshell/window.rs
 +++ b/ports/servoshell/window.rs
 @@ -65,6 +65,7 @@ impl ServoShellWindowId {
