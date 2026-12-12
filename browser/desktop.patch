@@ -965,15 +965,17 @@ index f7a5ee381..0e44a9e0c 100644
  dictionary ScrollIntoViewOptions : ScrollOptions {
    ScrollLogicalPosition block = "start";
 diff --git a/components/script_bindings/webidls/HTMLAnchorElement.webidl b/components/script_bindings/webidls/HTMLAnchorElement.webidl
-index a6e52963d..d3d6cb754 100644
+index a6e52963d..d32b7421d 100644
 --- a/components/script_bindings/webidls/HTMLAnchorElement.webidl
 +++ b/components/script_bindings/webidls/HTMLAnchorElement.webidl
-@@ -18,7 +18,7 @@ interface HTMLAnchorElement : HTMLElement {
+@@ -17,8 +17,8 @@ interface HTMLAnchorElement : HTMLElement {
+ 
    [CEReactions]
    attribute DOMString target;
-   // [CEReactions]
+-  // [CEReactions]
 -  //       attribute DOMString download;
-+           attribute DOMString download;
++  [CEReactions]
++  attribute DOMString download;
    // [CEReactions]
    //       attribute USVString ping;
    [CEReactions]
@@ -1237,7 +1239,7 @@ index 45ae22d45..e8350fcf5 100644
      }
  
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
-index a8a5a481c..0b61d8dff 100644
+index a8a5a481c..2aec21a32 100644
 --- a/ports/servoshell/desktop/gui.rs
 +++ b/ports/servoshell/desktop/gui.rs
 @@ -25,8 +25,7 @@ use dpi::PhysicalSize;
@@ -1285,7 +1287,7 @@ index a8a5a481c..0b61d8dff 100644
  
  pub struct ActiveTooltip {
      id: EmbedderControlId,
-@@ -76,12 +88,23 @@ pub struct Gui {
+@@ -76,12 +88,22 @@ pub struct Gui {
      toolbar_height: Length<f32, DeviceIndependentPixel>,
  
      location: String,
@@ -1293,7 +1295,6 @@ index a8a5a481c..0b61d8dff 100644
 +    pub(crate) scrollbar_tracks: [Option<egui::Rect>; 2],
 +    settings: Option<settings::Panel>,
 +    downloads_open: bool,
-+    last_download: u64,
 +    visible_tab: Option<WebViewId>,
 +    mode_error: Option<String>,
 +    bookmark_error: Option<String>,
@@ -1309,7 +1310,7 @@ index a8a5a481c..0b61d8dff 100644
  
      /// The text to display in the status bar on the bottom of the window.
      status_text: Option<String>,
-@@ -254,8 +277,26 @@ impl Gui {
+@@ -254,8 +276,26 @@ impl Gui {
              false,
          );
  
@@ -1338,7 +1339,7 @@ index a8a5a481c..0b61d8dff 100644
  
          context
              .egui_winit
-@@ -280,9 +321,20 @@ impl Gui {
+@@ -280,9 +320,19 @@ impl Gui {
              rendering_context,
              context,
              toolbar_height: Default::default(),
@@ -1348,7 +1349,6 @@ index a8a5a481c..0b61d8dff 100644
 +            scrollbar_tracks: [None; 2],
 +            settings: None,
 +            downloads_open: false,
-+            last_download: 0,
 +            visible_tab: None,
              location_dirty: false,
 +            bookmark_error: None,
@@ -1360,7 +1360,7 @@ index a8a5a481c..0b61d8dff 100644
              status_text: None,
              tooltip: None,
              can_go_back: false,
-@@ -304,6 +356,36 @@ impl Gui {
+@@ -304,6 +354,36 @@ impl Gui {
          self.webview_widget_focused = focused;
      }
  
@@ -1397,7 +1397,7 @@ index a8a5a481c..0b61d8dff 100644
      pub(crate) fn on_window_event(
          &mut self,
          winit_window: &Window,
-@@ -326,95 +408,72 @@ impl Gui {
+@@ -326,95 +406,72 @@ impl Gui {
          position.y < self.toolbar_height.get()
      }
  
@@ -1550,7 +1550,7 @@ index a8a5a481c..0b61d8dff 100644
      }
  
      /// Update the user interface, but do not paint the updated state.
-@@ -427,6 +486,17 @@ impl Gui {
+@@ -427,6 +484,17 @@ impl Gui {
          self.rendering_context
              .make_current()
              .expect("Could not make RenderingContext current");
@@ -1568,7 +1568,7 @@ index a8a5a481c..0b61d8dff 100644
          let Self {
              rendering_context,
              context,
-@@ -439,197 +509,147 @@ impl Gui {
+@@ -439,197 +507,147 @@ impl Gui {
  
          let winit_window = headed_window.winit_window();
          context.run(winit_window, |ctx| {
@@ -1889,7 +1889,7 @@ index a8a5a481c..0b61d8dff 100644
                  *toolbar_height = Length::new(outer.response.rect.max.y);
              } else {
                  *toolbar_height = Length::default();
-@@ -669,7 +689,7 @@ impl Gui {
+@@ -669,7 +687,7 @@ impl Gui {
                  let tree_id_sent = webview
                      .accesskit_tree_id()
                      .is_none_or(|tree_id| self.sent_webview_accesskit_trees.contains(&tree_id));
@@ -1898,7 +1898,7 @@ index a8a5a481c..0b61d8dff 100644
                  let panel = WebViewWidget::new(
                      webview.clone(),
                      scale_factor,
-@@ -686,12 +706,14 @@ impl Gui {
+@@ -686,12 +704,14 @@ impl Gui {
              }
  
              let size = Size2D::new(webview_rect.width(), webview_rect.height()) * scale_factor;
@@ -1913,7 +1913,7 @@ index a8a5a481c..0b61d8dff 100644
                  webview.resize(PhysicalSize::new(size.width as u32, size.height as u32))
              }
  
-@@ -718,9 +740,18 @@ impl Gui {
+@@ -718,9 +738,18 @@ impl Gui {
                  .show(|ui| ui.add(Label::new(tooltip.text.clone()).extend()));
              }
  
@@ -1935,7 +1935,7 @@ index a8a5a481c..0b61d8dff 100644
                  ctx.layer_painter(LayerId::background()).add(PaintCallback {
                      rect: webview_rect,
                      callback: Arc::new(CallbackFn::new(move |info, painter| {
-@@ -733,6 +764,52 @@ impl Gui {
+@@ -733,6 +762,50 @@ impl Gui {
                      })),
                  });
              }
@@ -1959,10 +1959,8 @@ index a8a5a481c..0b61d8dff 100644
 +                }
 +            }
 +            if self.settings.is_none() && !headed_window.is_fullscreen_from_document() &&
-+                let Some(id) = servo::browser_settings::downloads::latest_offer() &&
-+                id > self.last_download
++                headed_window.winit_window().has_focus() && servo::browser_settings::downloads::take_prompt()
 +            {
-+                self.last_download = id;
 +                self.downloads_open = true;
 +            }
 +            if self.downloads_open {
@@ -1988,7 +1986,7 @@ index a8a5a481c..0b61d8dff 100644
          });
  
          // If any egui widget requested a repaint, also request a repaint for our
-@@ -784,7 +861,7 @@ impl Gui {
+@@ -784,7 +857,7 @@ impl Gui {
  
          let current_url_string = window
              .active_webview()
@@ -1997,7 +1995,7 @@ index a8a5a481c..0b61d8dff 100644
          match current_url_string {
              Some(location) if location != self.location => {
                  self.location = location;
-@@ -806,6 +883,13 @@ impl Gui {
+@@ -806,6 +879,13 @@ impl Gui {
          // being reflected in the location bar.
          if status_changed {
              self.location_dirty = false;
@@ -2012,7 +2010,7 @@ index a8a5a481c..0b61d8dff 100644
  
          status_changed
 diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
-index 336506242..8ff7ecf98 100644
+index 336506242..8fc4e7d29 100644
 --- a/ports/servoshell/desktop/headed_window.rs
 +++ b/ports/servoshell/desktop/headed_window.rs
 @@ -35,7 +35,9 @@ use winit::event::{
@@ -2039,15 +2037,16 @@ index 336506242..8ff7ecf98 100644
  
  pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
  
-@@ -167,6 +169,7 @@ pub struct HeadedWindow {
+@@ -167,6 +169,8 @@ pub struct HeadedWindow {
      /// if one is showing.
      visible_input_method: Cell<Option<EmbedderControlId>>,
      /// The position of the mouse cursor after the most recent `MouseMove` event.
 +    scrollbar_capture: Cell<bool>,
++    forwarded_command_key: Cell<Option<PhysicalKey>>,
      last_mouse_position: Cell<Option<Point2D<f32, DeviceIndependentPixel>>>,
  
      tooltip_timer: TooltipTimer,
-@@ -206,7 +209,7 @@ impl HeadedWindow {
+@@ -206,7 +210,7 @@ impl HeadedWindow {
  
          #[cfg(any(target_os = "linux", target_os = "windows"))]
          {
@@ -2056,15 +2055,16 @@ index 336506242..8ff7ecf98 100644
              winit_window.set_window_icon(Some(load_icon(icon_bytes)));
          }
  
-@@ -289,6 +292,7 @@ impl HeadedWindow {
+@@ -289,6 +293,8 @@ impl HeadedWindow {
              last_title: RefCell::new(String::from(INITIAL_WINDOW_TITLE)),
              dialogs: Default::default(),
              visible_input_method: Default::default(),
 +            scrollbar_capture: Cell::new(false),
++            forwarded_command_key: Cell::new(None),
              last_mouse_position: Default::default(),
              tooltip_timer,
          })
-@@ -298,6 +302,47 @@ impl HeadedWindow {
+@@ -298,6 +304,47 @@ impl HeadedWindow {
          &self.winit_window
      }
  
@@ -2112,7 +2112,21 @@ index 336506242..8ff7ecf98 100644
      fn handle_keyboard_input(
          &self,
          state: Rc<RunningAppState>,
-@@ -421,9 +466,6 @@ impl HeadedWindow {
+@@ -320,6 +367,13 @@ impl HeadedWindow {
+             xr_window_pose.handle_xr_translation(&keyboard_event);
+         }
+ 
++        if winit_event.state == ElementState::Pressed &&
++            matches!(winit_event.physical_key, PhysicalKey::Code(
++                KeyCode::ControlLeft | KeyCode::ControlRight | KeyCode::SuperLeft | KeyCode::SuperRight
++            ))
++        {
++            self.forwarded_command_key.set(Some(winit_event.physical_key));
++        }
+         let id = webview.notify_input_event(InputEvent::Keyboard(keyboard_event.clone()));
+         self.pending_keyboard_events
+             .borrow_mut()
+@@ -421,9 +475,6 @@ impl HeadedWindow {
  
          let mut handled = true;
          ShortcutMatcher::from_event(key_event.event.clone())
@@ -2122,7 +2136,7 @@ index 336506242..8ff7ecf98 100644
              .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::F9), || {
                  active_webview.capture_webrender();
              })
-@@ -475,30 +517,22 @@ impl HeadedWindow {
+@@ -475,30 +526,22 @@ impl HeadedWindow {
              .shortcut(CMD_OR_CONTROL, '8', || window.activate_webview_by_index(7))
              // Cmd/Ctrl 9 is a bit different in that it focuses the last tab instead of the 9th
              .shortcut(CMD_OR_CONTROL, '9', || {
@@ -2156,7 +2170,7 @@ index 336506242..8ff7ecf98 100644
              .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
              .otherwise(|| handled = false);
          handled
-@@ -612,6 +646,24 @@ impl HeadedWindow {
+@@ -612,6 +655,24 @@ impl HeadedWindow {
                  winit_position_to_euclid_point(position).to_f32() / self.hidpi_scale_factor(),
              ));
          }
@@ -2181,7 +2195,7 @@ index 336506242..8ff7ecf98 100644
          let should_forward_mouse_event_to_egui = || {
              // If a dialog is showing, it always captures all mouse events.
              if window
-@@ -667,7 +719,30 @@ impl HeadedWindow {
+@@ -667,7 +728,30 @@ impl HeadedWindow {
                  window.queue_user_interface_command(UserInterfaceCommand::Back);
                  consumed = true;
              },
@@ -2213,7 +2227,7 @@ index 336506242..8ff7ecf98 100644
                  // Keyboard events should go to the WebView unless some other GUI
                  // component has keyboard focus.
                  //
-@@ -679,6 +754,7 @@ impl HeadedWindow {
+@@ -679,6 +763,7 @@ impl HeadedWindow {
                      state.set_window_has_focus(window.clone(), *focused);
  
                      if !focused {
@@ -2221,7 +2235,7 @@ index 336506242..8ff7ecf98 100644
                          // If the window lost focus, update the gui so that if focus is in web
                          // contents the webview widget can surrender focus to avoid a crash in
                          // accesskit when on_window_event() is called below.
-@@ -712,6 +788,13 @@ impl HeadedWindow {
+@@ -712,14 +797,31 @@ impl HeadedWindow {
              },
          }
  
@@ -2232,10 +2246,31 @@ index 336506242..8ff7ecf98 100644
 +        }
 +        if modal && matches!(event, WindowEvent::Ime(_) | WindowEvent::KeyboardInput { .. } |
 +            WindowEvent::PinchGesture { .. }) { consumed = true; }
++        // Opening a native panel during Ctrl+J changes focus between keydown
++        // and keyup. Pair only a modifier press already delivered to Servo.
++        // Otherwise the next ordinary link is treated as a Ctrl+click.
++        if let WindowEvent::KeyboardInput { event: key, .. } = &event &&
++            key.state == ElementState::Released &&
++            self.forwarded_command_key.get() == Some(key.physical_key)
++        {
++            self.forwarded_command_key.set(None);
++            consumed = false;
++        }
++        if let WindowEvent::ModifiersChanged(modifiers) = &event {
++            self.modifiers_state.set(modifiers.state());
++        }
          if !consumed && let Some(webview) = window.active_webview() {
              match event {
                  WindowEvent::KeyboardInput { event, .. } => {
-@@ -738,6 +821,7 @@ impl HeadedWindow {
+                     self.handle_keyboard_input(state, &window, event)
+                 },
+-                WindowEvent::ModifiersChanged(modifiers) => {
+-                    self.modifiers_state.set(modifiers.state())
+-                },
+                 WindowEvent::MouseInput { state, button, .. } => {
+                     self.handle_mouse_button_event(&webview, button, state);
+                 },
+@@ -738,6 +840,7 @@ impl HeadedWindow {
                      }
                  },
                  WindowEvent::MouseWheel { delta, .. } => {
@@ -2243,7 +2278,7 @@ index 336506242..8ff7ecf98 100644
                      let (delta_x, delta_y, mode) = match delta {
                          MouseScrollDelta::LineDelta(delta_x, delta_y) => (
                              (delta_x * LINE_WIDTH) as f64,
-@@ -757,11 +841,14 @@ impl HeadedWindow {
+@@ -757,11 +860,14 @@ impl HeadedWindow {
                          mode,
                      };
                      let point = self.webview_relative_mouse_point.get();
@@ -2260,7 +2295,7 @@ index 336506242..8ff7ecf98 100644
                  },
                  WindowEvent::Touch(touch) => {
                      webview.notify_input_event(InputEvent::Touch(TouchEvent::new(
-@@ -781,10 +868,14 @@ impl HeadedWindow {
+@@ -781,10 +887,14 @@ impl HeadedWindow {
                      window.schedule_close();
                  },
                  WindowEvent::ThemeChanged(theme) => {
@@ -2279,7 +2314,7 @@ index 336506242..8ff7ecf98 100644
                  },
                  WindowEvent::Ime(ime) => match ime {
                      Ime::Enabled => {
-@@ -929,6 +1020,7 @@ impl PlatformWindow for HeadedWindow {
+@@ -929,6 +1039,7 @@ impl PlatformWindow for HeadedWindow {
                      .or_else(|| webview.url().map(|url| url.to_string()))
              })
              .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());

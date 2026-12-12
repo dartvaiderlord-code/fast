@@ -2,11 +2,12 @@
 //! In-process handoff between the network task and the native download shelf.
 //! Only the shell can supply the destination or approve a write.
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 static JOBS: Mutex<Vec<Arc<Job>>> = Mutex::new(Vec::new());
+static PROMPT: AtomicBool = AtomicBool::new(false);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
@@ -24,10 +25,10 @@ pub fn revision() -> u64 {
     REVISION.load(Ordering::Acquire)
 }
 
-pub fn latest_offer() -> Option<u64> {
-    NEXT.load(Ordering::Acquire)
-        .checked_sub(1)
-        .filter(|id| *id != 0)
+// The queue is shared across windows. Only the focused window may
+// consume a notification, and old prompts must never reopen in new windows.
+pub fn take_prompt() -> bool {
+    PROMPT.load(Ordering::Acquire) && PROMPT.swap(false, Ordering::AcqRel)
 }
 
 pub fn list() -> Vec<Arc<Job>> {
@@ -81,6 +82,7 @@ impl Job {
             received: AtomicU64::new(0),
         });
         jobs.push(job.clone());
+        PROMPT.store(true, Ordering::Release);
         REVISION.fetch_add(1, Ordering::Release);
         Some(job)
     }

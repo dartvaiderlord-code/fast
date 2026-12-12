@@ -134,6 +134,9 @@ jobs:
       - name: Exercise the settings overlay and Windows encrypted password file
         if: ${{ !cancelled() }}
         run: python tests/nautilus/native_settings.py package/Nautilus.exe
+      - name: Check typing, analog wheel, download approval, cancellation and duplicate names
+        if: ${{ !cancelled() }}
+        run: python -X utf8 -u tests/nautilus/downloads.py package/Nautilus.exe
       - name: Decode direct MP4 and separate audio and video tracks
         if: ${{ !cancelled() }}
         run: python tests/nautilus/streams.py package/Nautilus.exe
