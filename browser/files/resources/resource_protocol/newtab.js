@@ -74,6 +74,7 @@
   }
   function render() {
     document.documentElement.dataset.theme = data.theme;
+    document.querySelector(".gear").setAttribute("stroke", data.theme === "day" ? "#154252" : "#d7f2f3");
     $("engine").value = data.engine;
     $("restore").checked = data.restore;
     $("smooth").checked = data.smooth;

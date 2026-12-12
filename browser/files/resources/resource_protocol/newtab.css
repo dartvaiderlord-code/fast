@@ -151,5 +151,4 @@ button:active, #links a:active { transform: scale(.97); }
 @media (prefers-reduced-motion: no-preference) {
   dialog[open] { animation: open-panel .15s ease-out; }
   dialog[open]::backdrop { animation: appear .14s ease-out; }
-  main { animation: appear .17s ease-out; }
 }
