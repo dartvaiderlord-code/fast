@@ -960,10 +960,99 @@ index 8627df2b1..11ff09dc8 100644
      pub(crate) fn is_top_level(&self) -> bool {
          self.parent_info.is_none()
 diff --git a/components/script/event_loop/script_thread.rs b/components/script/event_loop/script_thread.rs
-index be6202515..4a38baaac 100644
+index be6202515..96dee948b 100644
 --- a/components/script/event_loop/script_thread.rs
 +++ b/components/script/event_loop/script_thread.rs
-@@ -3563,7 +3563,11 @@ impl ScriptThread {
+@@ -408,11 +408,10 @@ pub struct ScriptThread {
+     #[no_trace]
+     layout_factory: Arc<dyn LayoutFactory>,
+ 
+-    /// The [`TimerId`] of a ScriptThread-scheduled "update the rendering" call, if any.
+-    /// The ScriptThread schedules calls to "update the rendering," but the renderer can
+-    /// also do this when animating. Renderer-based calls always take precedence.
++    /// One deadline shared by compositor ticks and ScriptThread's fallback.
++    /// Input can move a slow idle deadline forward, but never add a second tick.
+     #[no_trace]
+-    scheduled_update_the_rendering: RefCell<Option<TimerId>>,
++    scheduled_update_the_rendering: RefCell<Option<(TimerId, Instant)>>,
+ 
+     /// Whether an animation tick or ScriptThread-triggered rendering update is pending. This might
+     /// either be because the Servo renderer is managing animations and the [`ScriptThread`] has
+@@ -634,6 +633,14 @@ impl ScriptThread {
+     /// [`ScriptThread::update_the_rendering`] as soon as possible, as the rendering
+     /// update timer has fired or the renderer has asked us for a new rendering update.
+     pub(crate) fn set_needs_rendering_update(&self) {
++        let interval = servo_config::nautilus::pacing::interval(servo_config::nautilus::pacing::boosted());
++        if let Some(last) = self.last_render_opportunity_time.get() &&
++            let Some(remaining) = interval.checked_sub(last.elapsed()) &&
++            !remaining.is_zero()
++        {
++            self.schedule_update_the_rendering_timer_if_necessary(remaining);
++            return;
++        }
+         self.needs_rendering_update.store(true, Ordering::Relaxed);
+     }
+ 
+@@ -1080,15 +1087,19 @@ impl ScriptThread {
+     }
+ 
+     fn cancel_scheduled_update_the_rendering(&self) {
+-        if let Some(timer_id) = self.scheduled_update_the_rendering.borrow_mut().take() {
++        if let Some((timer_id, _)) = self.scheduled_update_the_rendering.borrow_mut().take() {
+             self.timer_scheduler.borrow_mut().cancel_timer(timer_id);
+         }
+     }
+ 
+     fn schedule_update_the_rendering_timer_if_necessary(&self, delay: Duration) {
+-        if self.scheduled_update_the_rendering.borrow().is_some() {
++        let deadline = Instant::now() + delay;
++        if self.scheduled_update_the_rendering.borrow().as_ref()
++            .is_some_and(|(_, pending)| *pending <= deadline + Duration::from_micros(200))
++        {
+             return;
+         }
++        self.cancel_scheduled_update_the_rendering();
+ 
+         debug!("Scheduling ScriptThread animation frame.");
+         let trigger_script_thread_animation = self.needs_rendering_update.clone();
+@@ -1099,7 +1110,7 @@ impl ScriptThread {
+             duration: delay,
+         });
+ 
+-        *self.scheduled_update_the_rendering.borrow_mut() = Some(timer_id);
++        *self.scheduled_update_the_rendering.borrow_mut() = Some((timer_id, deadline));
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#update-the-rendering>
+@@ -1328,21 +1339,13 @@ impl ScriptThread {
+             return;
+         }
+ 
+-        // There are two possibilities: rendering needs to be updated or we are
+-        // scheduling a new animation tick because animations are running, but
+-        // not changing the DOM. In the later case we can wait a bit longer
+-        // until the next "update the rendering" call as it's more efficient to
+-        // slow down rAFs that don't change the DOM.
+-        //
+-        // TODO: Should either of these delays be reduced to also reduce update latency?
+-        let animation_delay = if running_animations && !needs_rendering_update {
+-            // 30 milliseconds (33 FPS) is used here as the rendering isn't changing
+-            // so it isn't a problem to slow down rAF callback calls. In addition, this allows
+-            // renderer-based ticks to arrive first.
+-            Duration::from_millis(30)
++        // The old 20/30ms fallback interleaved with animation ticks and
++        // could run rAF twice per frame. Use the same clock for both paths.
++        // Ordinary, non-animated DOM updates retain Servo's normal latency.
++        let interactive = servo_config::nautilus::pacing::boosted();
++        let animation_delay = if running_animations || interactive {
++            servo_config::nautilus::pacing::interval(interactive)
+         } else {
+-            // 20 milliseconds (50 FPS) is used here in order to allow any renderer-based
+-            // animation ticks to arrive first.
+             Duration::from_millis(20)
+         };
+ 
+@@ -3563,7 +3566,11 @@ impl ScriptThread {
              paint_api: self.paint_api.clone(),
              viewport_details: incomplete.viewport_details,
              user_stylesheets,
