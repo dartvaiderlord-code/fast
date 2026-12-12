@@ -1,17 +1,17 @@
 """Interactive Windows checks. Only use a disposable VM and a local HTTP fixture."""
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import sys
 import tempfile
 import threading
 import time
-from urllib.parse import quote
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote
 
 from compare import snapshot
-from motion import pointer, mouse
+from motion import mouse, pointer
 from session import handles, send
 from web import browser
 
@@ -212,7 +212,7 @@ if __name__ == "__main__":
                     search(exe, url)
                 else:
                     downloads(exe, url, kind)
-            except Exception as exc:
+            except (AssertionError, OSError, RuntimeError, ValueError):
                 import traceback
 
                 failures.append(kind)
