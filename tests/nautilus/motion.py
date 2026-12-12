@@ -131,7 +131,9 @@ def check_high_limit(exe):
         time.sleep(.9)
         y, steps = s.js("return [scrollY, samples]")
         print("Wheel at 480 FPS", y, steps, flush=True)
-        assert y == 76 and len(steps) >= 3 and steps[-1][0] < 500, steps
+        # Servo's Window::ScrollY casts the compositor offset to i32. A
+        # fractional sum of 75.99999 is exposed to this page as 75.
+        assert y in (75, 76) and len(steps) >= 3 and steps[-1][0] < 500, steps
         print("PASS wheel duration at high FPS limit", flush=True)
 
 

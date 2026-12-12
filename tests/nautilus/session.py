@@ -14,8 +14,31 @@ from web import browser, fixture
 def send(s, keys):
     script = r"""
     $shell = New-Object -ComObject WScript.Shell
-    if (-not $shell.AppActivate([int]$env:TEST_PID)) { throw "Cannot activate browser" }
-    Start-Sleep -Milliseconds 300
+    $target = Get-Process -Id $env:TEST_PID
+    if ($env:TEST_KEYS -in '^t','^w') {
+        # AppActivate can return before a newly created window is ready.
+        # Never repeat a shortcut to compensate for the desktop losing focus.
+        Add-Type -Name Native -Namespace Test -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern System.IntPtr GetForegroundWindow();
+'@
+        $stable = 0
+        for ($i=0; $i -lt 35 -and $stable -lt 4; $i++) {
+            $target.Refresh()
+            if ($target.MainWindowHandle -ne [IntPtr]::Zero -and
+                [Test.Native]::GetForegroundWindow() -eq $target.MainWindowHandle) {
+                $stable++
+            } else {
+                $stable = 0
+                $null = $shell.AppActivate($target.Id)
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($stable -lt 4) { throw "Browser did not acquire keyboard focus" }
+    } else {
+        if (-not $shell.AppActivate($target.Id)) { throw "Cannot activate browser" }
+        Start-Sleep -Milliseconds 300
+    }
     foreach ($keys in $env:TEST_KEYS.Split('|')) {
         $shell.SendKeys($keys)
         Start-Sleep -Milliseconds 550

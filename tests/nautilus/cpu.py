@@ -18,6 +18,8 @@ from motion import pointer, user
 from session import send
 from web import browser, fixture
 
+WHEEL_NOTCHES = 35
+
 kernel = ct.WinDLL("kernel32", use_last_error=True)
 kernel.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
 kernel.OpenProcess.restype = wt.HANDLE
@@ -44,7 +46,7 @@ def measure(handle, action=None):
 
 
 def scroll():
-    for _ in range(35):
+    for _ in range(WHEEL_NOTCHES):
         user.mouse_event(2048, 0, 0, -120, 0)
         time.sleep(0.08)
     time.sleep(0.5)
@@ -101,7 +103,9 @@ def run(exe, mode, url):
                 result["max_step_px"] = max(
                     b[1] - a[1] for a, b in itertools.pairwise(samples)
                 )
-            assert n >= 32 and abs(px - 76 * n) < 3, (n, px)
+            # A busy Windows desktop may coalesce two injected notches into
+            # one DOM wheel event. Distance must still match all injected input.
+            assert 32 <= n <= WHEEL_NOTCHES and abs(px - 76 * WHEEL_NOTCHES) < 3, (n, px)
             s.js("""
             const tile=document.createElement('div');
             document.body.appendChild(tile);
