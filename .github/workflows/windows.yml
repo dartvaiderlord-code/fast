@@ -145,6 +145,9 @@ jobs:
           name: Nautilus-ui
           path: |
             screens/*.png
+            gallery.png
+            results.png
+            search-error.png
             trailer*.png
             youtube.png
           if-no-files-found: ignore

@@ -148,7 +148,33 @@
     if (!segments.length) throw Error("Нет сегментов");
     return {init:data, segments, total};
   }
-  async function part(tracks, start, signal) {
+  // Some players publish only an MPD instead of listing the index ranges
+  // inline. Accept static, unencrypted, single-period SegmentBase streams.
+  async function dashManifest(url, signal) {
+    const lines = await load(url, signal, true);
+    const doc = new DOMParser().parseFromString(lines.join("\n"), "application/xml");
+    const all = (root, name) => Array.from(root.getElementsByTagNameNS("*", name));
+    const root = doc.documentElement;
+    if (root?.localName !== "MPD" || root.getAttribute("type") === "dynamic" ||
+        all(root,"Period").length !== 1 || all(root,"ContentProtection").length)
+      throw Error("Требуется открытая запись DASH");
+    const formats = [];
+    for (const rep of all(root,"Representation")) {
+      const codecs = rep.getAttribute("codecs") || rep.parentElement.getAttribute("codecs") || "";
+      const src = all(rep,"BaseURL")[0]?.textContent?.trim();
+      const range = all(rep,"SegmentBase")[0]?.getAttribute("indexRange")?.match(/^(\d+)-(\d+)$/);
+      if (!src || !range) continue;
+      formats.push({url:source(src,url), codecs, indexRange:{end:range[2]},
+        height:Number(rep.getAttribute("height"))});
+    }
+    const audio = formats.find(f=>f.codecs.includes("mp4a"));
+    const video = formats.filter(f=>f.codecs.includes("avc1") && f.height <= 1080)
+      .sort((a,b)=>Math.abs(a.height-480)-Math.abs(b.height-480))[0];
+    if (!audio || !video) throw Error("Нет подходящих дорожек DASH");
+    return Promise.all([video,audio].map(f=>dashTrack(f,signal)));
+  }
+
+  async function part(tracks, start, signal, span = 15) {
     const clock = {origin: [], sequence: 0};
     const chunks = init(tracks[0].init, tracks[1].init);
     const video = tracks[0].segments;
@@ -156,7 +182,7 @@
     if (first < 0) throw Error("Конец видео");
     const from = video[first].time;
     let end = first+1;
-    while (end < video.length && video[end].time - from < 15) end++;
+    while (end < video.length && video[end].time - from < span) end++;
     const until = end < video.length ? video[end].time : tracks[0].total;
     const segments = [];
     for (const [index, track] of tracks.entries()) {
@@ -202,7 +228,48 @@
       play.style.cssText += ";position:fixed;bottom:20px;right:24px;z-index:10000";
       document.body.appendChild(play);
     }
-    play.onclick = () => {
+    play.onclick = () => openPlayer(0);
+    if (steam) {
+      // Steam's React carousel can replace a trailer without replacing the
+      // gallery. Leave its navigation, surrounding screenshots and layout intact.
+      function posters() {
+        const targets = anchor.querySelectorAll('[data-trailer-player="true"]');
+        for (const target of targets) {
+          const v = target.querySelector("video");
+          if (!v || target.querySelector(".nautilus-cover")) continue;
+          if (v.currentSrc && !v.error) continue;
+          if (getComputedStyle(target).position === "static") target.style.position = "relative";
+          const cover = node("button",target,null,
+            "position:absolute;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;width:100%;height:100%;border:0;padding:0;background:#101b29;cursor:pointer;overflow:hidden;color:white");
+          cover.className="nautilus-cover";
+          cover.type="button";
+          const matched = sources.findIndex(t=>v.poster && t.poster===v.poster);
+          const index = Math.max(0, matched);
+          const item=sources[index];
+          cover.setAttribute("aria-label","Воспроизвести · "+(item.title || title));
+          if (item.poster) {
+            const image=node("img",cover,null,"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.82");
+            image.alt="";
+            image.loading="lazy";
+            try { image.src=source(item.poster); } catch { image.remove(); }
+          }
+          node("span",cover,"▶   Смотреть трейлер",
+            "position:relative;background:rgba(9,25,37,.94);border:1px solid #73dfcb;color:#abffed;padding:11px 20px;border-radius:26px;font:600 15px Segoe UI,sans-serif");
+          cover.onclick = e => { e.preventDefault(); e.stopPropagation(); openPlayer(index); };
+          for (const name of ["pointerdown","mousedown","pointerup","mouseup"])
+            cover.addEventListener(name,e=>e.stopPropagation());
+        }
+        play.hidden = !!anchor.querySelector(".nautilus-cover");
+      }
+      const observer = new MutationObserver(records => {
+        if (records.some(r=>[...r.addedNodes,...r.removedNodes].some(el=>
+            el.nodeType===1 && (el.matches("video,.nautilus-cover,[data-trailer-player]") ||
+            el.querySelector("video,[data-trailer-player]"))))) posters();
+      });
+      observer.observe(anchor,{childList:true,subtree:true});
+      posters();
+    }
+    function openPlayer(selected) {
       if (document.getElementById("nautilus-player")) return;
       const dialog = node("dialog", document.body, null,
         "position:fixed;inset:0;margin:auto;width:840px;max-width:90vw;max-height:92vh;box-sizing:border-box;border:1px solid #384656;border-radius:18px;background:#111b28;color:#eaf5fa;padding:14px;font:15px/1.4 Segoe UI,sans-serif");
@@ -264,8 +331,14 @@
       close.onclick = () => dialog.close();
       dialog.onclose = finish;
       dialog.onkeydown = e => { if (e.key === "Escape") dialog.close(); };
+      const retry = node("button", controls, "Повторить", buttonStyle);
+      retry.hidden = true;
+      retry.onclick = () => select(picker.selectedIndex);
       function failed(e) {
-        if (e?.name !== "AbortError") status.textContent = e?.message || "Не удалось воспроизвести видео";
+        if (e?.name === "AbortError") return;
+        status.textContent = e?.message || "Не удалось воспроизвести видео";
+        retry.hidden = false;
+        switching = playing = false;
       }
       function begin(src) {
         switching = true;
@@ -292,7 +365,8 @@
         switching = true;
         const signal = controller.signal;
         status.textContent = "Загрузка · " + timer(seconds);
-        const segment = await (next || part(tracks, seconds, signal));
+        // A short first window reduces startup latency and memory at seek.
+        const segment = await (next || part(tracks, seconds, signal, 6));
         if (signal.aborted) return;
         if (segment.error) throw segment.error;
         current = segment;
@@ -304,16 +378,18 @@
         controller = new AbortController();
         const signal = controller.signal;
         playing = switching = true;
+        retry.hidden=true;
         const item = sources[index];
         seek.style.display = "none";
         status.textContent = "Подключение…";
         try {
           if (item.direct) {
             seek.max = "0";
-            begin(source(item.direct),true);
+            begin(source(item.direct));
             return;
           }
-          const result = await (item.hls ? hls(item.hls, signal) : Promise.all(item.dash.map(f=>dashTrack(f,signal))));
+          const result = await (item.hls ? hls(item.hls, signal) :
+            item.mpd ? dashManifest(item.mpd,signal) : Promise.all(item.dash.map(f=>dashTrack(f,signal))));
           if (signal.aborted) return;
           tracks = result;
           seek.max = String(tracks[0].total);
@@ -346,7 +422,7 @@
           status.textContent = "Воспроизведение завершено";
         }
       };
-      player.onerror = () => { if (player.hasAttribute("src")) status.textContent="Поток недоступен или кодек не поддерживается"; };
+      player.onerror = () => { if (player.hasAttribute("src")) failed(Error("Поток недоступен или кодек не поддерживается")); };
       seek.oninput = () => { dragging = true; status.textContent = timer(+seek.value); };
       seek.onchange = () => {
         dragging = false;
@@ -364,7 +440,8 @@
       underlying?.querySelectorAll("video").forEach(v => v.pause());
       dialog.showModal();
       if (steam) document.dispatchEvent(new Event("nautilus-player-change"));
-      select(0);
+      picker.selectedIndex=selected;
+      select(selected);
     };
   }
 
@@ -375,14 +452,22 @@
       if (!area) return;
       let props;
       try { props = JSON.parse(area.dataset.props); } catch { return; }
-      mount((props.trailers || []).filter(t=>t.hlsManifest).map(t=>({hls:t.hlsManifest,title:t.title})),props.appName,area);
+      mount((props.trailers || []).filter(t=>t.hlsManifest).map((t,i)=>({
+        hls:t.hlsManifest, title:t.title || (props.appName+" · Трейлер "+(i+1)), poster:t.poster
+      })),props.appName,area);
       return;
     }
-    const response = document.querySelector("#movie_player")?.getPlayerResponse?.() || window.ytInitialPlayerResponse;
-    if (!response || response.playabilityStatus?.status !== "OK") return;
-    const id = new URL(location.href).searchParams.get("v");
-    if (!id || response.videoDetails?.videoId !== id) return;
-    const streams = response.streamingData;
+    const id = new URL(location.href).searchParams.get("v") ||
+      location.pathname.match(/^\/(?:shorts|live)\/([\w-]{11})(?:\/|$)/)?.[1];
+    if (!id) return;
+    const site = document.querySelector("#movie_player");
+    let response;
+    try { response=site?.getPlayerResponse?.(); } catch {}
+    if (response?.videoDetails?.videoId !== id) response=window.ytInitialPlayerResponse;
+    if (!response || response.videoDetails?.videoId !== id || response.playabilityStatus?.status !== "OK") return;
+    const initial = window.ytInitialPlayerResponse;
+    const streams = response.streamingData ||
+      (initial?.videoDetails?.videoId === id && initial.playabilityStatus?.status === "OK" && initial.streamingData);
     if (!streams) return;
     const choices = [];
     for (const f of streams.formats || []) {
@@ -395,6 +480,7 @@
         .sort((a,b)=>Math.abs(a.height-480)-Math.abs(b.height-480))) {
       choices.push({dash:[v,audio],title:v.qualityLabel + " · DASH"});
     }
+    if (streams.dashManifestUrl) choices.push({mpd:streams.dashManifestUrl,title:"DASH · Авто"});
     if (streams.hlsManifestUrl) choices.push({hls:streams.hlsManifestUrl,title:"HLS"});
     mount(choices,document.title,null);
   }
@@ -446,6 +532,32 @@
     }
     // YouTube can replace the page without navigating to a new document.
     if (!steam) {
+      // An active search can retain the initial hidden attribute after
+      // hydration in Servo. Match only populated results, never the app shell.
+      let repairTimer;
+      function searchResults() {
+        clearTimeout(repairTimer);
+        if (location.pathname !== "/results") return;
+        const href = location.href;
+        let attempts=0;
+        const check = () => {
+          if (location.href !== href) return;
+          const container = document.querySelector(
+            "ytd-search:not([hidden]) ytd-two-column-search-results-renderer");
+          if (container && container.querySelector(
+              "ytd-video-renderer a[href], yt-lockup-view-model a[href], ytd-channel-renderer a[href], ytd-playlist-renderer a[href], ytd-reel-shelf-renderer a[href], ytd-message-renderer")) {
+            if (container.hidden) container.removeAttribute("hidden");
+            if (getComputedStyle(container).display === "none")
+              container.style.setProperty("display","block","important");
+            if (attempts >= 4) return;
+          }
+          if (++attempts < 16) repairTimer=setTimeout(check,Math.min(200*attempts,800));
+        };
+        repairTimer=setTimeout(check,230);
+      }
+      for (const event of ["yt-navigate-finish","yt-page-data-updated"])
+        document.addEventListener(event,searchResults);
+      searchResults();
       if (!CSS.supports("mask-image", "none") && !CSS.supports("-webkit-mask-image", "none")) {
         repairIcons(document);
         const header = document.querySelector("ytd-masthead, #masthead, ytm-mobile-topbar-renderer");
@@ -459,9 +571,25 @@
         document.getElementById("nautilus-player")?.close();
         document.getElementById("nautilus-play")?.remove();
       });
-      document.addEventListener("yt-navigate-finish",scan);
-      document.addEventListener("yt-player-updated",scan);
-      document.addEventListener("yt-page-data-updated",scan);
+      // The SPA can populate streamingData after the navigation event.
+      let probe;
+      const discover = () => {
+        clearTimeout(probe);
+        scan();
+        if (document.getElementById("nautilus-play") ||
+            !/^\/(watch|shorts|live)\b/.test(location.pathname)) return;
+        let attempt = 0;
+        const href = location.href;
+        const later = () => {
+          if (location.href !== href || document.getElementById("nautilus-play")) return;
+          scan();
+          if (++attempt < 4) probe = setTimeout(later,attempt * 600);
+        };
+        probe = setTimeout(later,400);
+      };
+      for (const event of ["yt-navigate-finish","yt-player-updated","yt-page-data-updated"])
+        document.addEventListener(event,discover);
+      discover();
     }
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded",ready,{once:true});

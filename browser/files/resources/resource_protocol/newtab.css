@@ -96,9 +96,6 @@ input::placeholder { color: var(--muted); }
 footer { display: flex; justify-content: flex-end; padding: 0 24px 22px; }
 #customize { padding: 9px 16px; font-size: 14px; background-color: var(--glass); border: 1px solid var(--line); display: flex; align-items: center; gap: 10px; border-radius: 30px; }
 #customize:hover { background-color: var(--surface); }
-.sliders { width: 15px; height: 9px; border: solid; border-width: 1.5px 0; position: relative; }
-.sliders:before, .sliders:after { content: ""; background: currentColor; position: absolute; width: 4px; height: 5px; border-radius: 2px; left: 3px; top: -3px; }
-.sliders:after { left: 9px; top: 4px; }
 dialog {
   color: var(--ink); background: var(--surface); padding: 23px; width: 420px;
   max-width: 94vw; max-height: 92vh; overflow: auto; border: 1px solid var(--line); border-radius: 22px;
@@ -146,3 +143,13 @@ dialog header { position: sticky; top: 0; background: var(--surface); z-index: 1
 #pages p { font-size: 13px; color: var(--muted); }
 #save-pages { background: var(--active); color: #142536; font-weight: 600; }
 #edit-list button { padding: 5px 10px; }
+.gear { display: block; flex: none; transition: transform .22s ease-out; }
+#customize:hover .gear { transform: rotate(23deg); }
+button:active, #links a:active { transform: scale(.97); }
+@keyframes open-panel { from { opacity: .2; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes appear { from { opacity: .15; } to { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open] { animation: open-panel .15s ease-out; }
+  dialog[open]::backdrop { animation: appear .14s ease-out; }
+  main { animation: appear .17s ease-out; }
+}

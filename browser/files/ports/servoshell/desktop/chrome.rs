@@ -72,7 +72,12 @@ pub(super) fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> boo
         },
     );
     let p = ui.painter();
-    let c = rect.center();
+    let down = ui.ctx().animate_bool_with_time(
+        response.id.with("pressed"),
+        response.is_pointer_button_down_on(),
+        0.07,
+    );
+    let c = rect.center() + vec2(0.0, 0.9 * down);
     let color = match icon {
         Icon::Lab(true) => {
             p.rect_filled(rect, 10, Color32::from_rgb(255, 195, 92));
@@ -130,11 +135,18 @@ pub(super) fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> boo
             path(&[(3.6, -3.6), (-3.6, 3.6)]);
         }
         Icon::Settings => {
-            for (x, y) in [(-2.5, -4.0), (3.0, 0.0), (-1.0, 4.0)] {
-                path(&[(-7.0, y), (x - 2.0, y)]);
-                path(&[(x + 2.0, y), (7.0, y)]);
-                p.circle_stroke(c + vec2(x, y), 1.65, stroke);
+            let spin =
+                ui.ctx()
+                    .animate_bool_with_time(response.id.with("turn"), response.hovered(), 0.2);
+            let mut outline = Vec::with_capacity(33);
+            for tooth in 0..8 {
+                for (phase, radius) in [(-0.32, 6.3), (-0.19, 8.2), (0.19, 8.2), (0.32, 6.3)] {
+                    let angle = (tooth as f32 + phase) * std::f32::consts::FRAC_PI_4 + spin * 0.4;
+                    outline.push(c + vec2(angle.cos(), angle.sin()) * radius);
+                }
             }
+            p.add(Shape::closed_line(outline, Stroke::new(1.4_f32, color)));
+            p.circle_stroke(c, 2.5, stroke);
         }
         Icon::Lab(_) => {
             // Three fan blades and a small gap around the hub, even without symbol fonts.
@@ -242,5 +254,40 @@ pub(super) fn scrollbar(
         }
     } else {
         None
+    }
+}
+
+/// Keep the address text stationary. This activity line settles after a
+/// second on a slow connection, so an idle page does not animate forever.
+pub(super) fn navigation(
+    ui: &Ui,
+    area: egui::Rect,
+    start: Option<std::time::Instant>,
+    reveal: Option<std::time::Instant>,
+    loading: bool,
+) {
+    let painter = ui.ctx().layer_painter(egui::LayerId::background());
+    let mut animate = false;
+    if let Some(since) = reveal {
+        let t = (since.elapsed().as_secs_f32() / 0.125).min(1.0);
+        if t < 1.0 {
+            let [r, g, b] = servo::browser_settings::current().background();
+            let alpha = (160.0 * (1.0 - t).powi(2)) as u8;
+            painter.rect_filled(area, 0, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+            animate = true;
+        }
+    }
+    if let Some(since) = start.filter(|_| loading) {
+        let t = (since.elapsed().as_secs_f32() / 1.1).min(1.0);
+        let width = area.width() * (0.06 + 0.8 * (1.0 - (1.0 - t).powi(3)));
+        painter.rect_filled(
+            egui::Rect::from_min_size(area.left_top(), vec2(width, 2.0)),
+            1,
+            MINT,
+        );
+        animate |= t < 1.0;
+    }
+    if animate {
+        ui.ctx().request_repaint();
     }
 }

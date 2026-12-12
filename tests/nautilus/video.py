@@ -11,11 +11,18 @@ def capture(s, name):
     Path(name + ".png").write_bytes(base64.b64decode(s.call("GET", "/screenshot")))
 
 
-def steam(exe, args):
+def steam(exe, args, game="636480/Ravenfield"):
     with browser(exe, [*args, "about:blank"]) as s:
-        s.go("https://store.steampowered.com/app/1435790/Escape_Simulator/")
-        s.wait("!!document.querySelector('#nautilus-play')")
-        s.click("#nautilus-play")
+        s.go("https://store.steampowered.com/app/" + game + "/")
+        s.wait("""Array.from(document.querySelectorAll('.nautilus-cover')).some(el => {
+             const r=el.getBoundingClientRect();
+             if (r.width<180 || r.height<100 || !el.checkVisibility()) return false;
+             const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+             if (!hit || !el.contains(hit)) return false;
+             el.dataset.testable="1"; return true;
+           })""",timeout=24)
+        capture(s, "gallery")
+        s.click('.nautilus-cover[data-testable]')
         player = "document.querySelector('#nautilus-player video')"
         try:
             s.wait(f"""(() => {{
@@ -29,7 +36,7 @@ def steam(exe, args):
             capture(s, "trailer")
             s.js("let seek=document.querySelector('#nautilus-player input'); window.previousClip=document.querySelector('#nautilus-player video').currentSrc; seek.value='21'; seek.dispatchEvent(new Event('change'))")
             s.wait(f"{player}.currentSrc !== window.previousClip && {player}.readyState >= 2 && !{player}.error && {player}.paused && Math.abs(document.querySelector('#nautilus-player input').value - 21) < 0.5",timeout=35)
-            s.js("document.querySelector('#nautilus-player div:last-child button:first-child').click()")
+            s.click("#nautilus-player div:last-child button:first-child")
             s.wait(f"!{player}.paused && !{player}.error && document.querySelector('#nautilus-player input').value > 21.5", timeout=30)
             s.js("document.querySelector('#nautilus-player div:first-child button').click()")
             s.wait("!document.querySelector('#nautilus-player')")
@@ -37,6 +44,31 @@ def steam(exe, args):
         except Exception:
             print("Player state", ascii(s.js(f"let v={player};return [v?.readyState,v?.currentTime,v?.error?.code,v?.paused,document.querySelector('#nautilus-player input')?.value,document.querySelector('#nautilus-player')?.innerText?.slice(-200)]")), flush=True)
             capture(s, "trailer-error")
+            raise
+
+
+def search(exe,args):
+    with browser(exe,[*args,"about:blank"]) as s:
+        s.go("https://www.youtube.com/results?search_query=%D0%BA%D0%BE%D1%82%D0%B8%D0%BA%D0%B8")
+        visible = """Array.from(document.querySelectorAll("ytd-video-renderer a[href*='/watch'], yt-lockup-view-model a[href*='/watch']")).some(a=>{
+           const rect=a.getBoundingClientRect();
+           if(rect.width < 48 || rect.height < 12) return false;
+           a.dataset.nautTest="1";
+           return true;
+        })"""
+        try:
+            s.wait(visible, timeout=18)
+            capture(s, "results")
+            target=s.js("return document.querySelector('[data-naut-test]').href")
+            print("PASS YouTube results visible",ascii(s.js("return document.title")),flush=True)
+            s.js("document.querySelector('[data-naut-test]').scrollIntoView({block:'center'})")
+            time.sleep(.45)
+            s.click("[data-naut-test]")
+            s.wait("location.pathname === '/watch' && !!document.getElementById('movie_player')",timeout=18)
+            print("PASS YouTube opened search result",s.js("return location.pathname"), flush=True)
+        except Exception:
+            capture(s,"search-error")
+            print("Search state",ascii(s.js("""let v=document.querySelector('ytd-two-column-search-results-renderer');return [location.pathname,v?.hidden,v?.getBoundingClientRect().height,document.querySelectorAll('ytd-video-renderer').length,document.body.innerText.slice(0,200)]""")),flush=True)
             raise
 
 
@@ -78,7 +110,7 @@ if __name__ == "__main__":
     options = parser.parse_args()
     args = [f"--userscripts={options.scripts.resolve()}"] if options.scripts else []
     errors = []
-    for test in (steam,youtube):
+    for test in (search,steam,youtube):
         try:
             test(options.binary.resolve(),args)
         except Exception as e:

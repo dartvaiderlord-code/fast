@@ -44,7 +44,9 @@ def measure(exe, base, mode, depth, upstream):
     with browser(exe, args) as s:
         s.go(base + "/history.html?0")
         for i in range(1, 10):
-            s.click("#next")
+            # Measure history retention independently of pointer hit testing.
+            # A cold GPU can still be painting the previous frame at load end.
+            s.js("document.getElementById('next').click()")
             s.wait(f"document.title === 'Page {i}' && window.retained?.byteLength === 8388608")
         samples = []
         for _ in range(3):

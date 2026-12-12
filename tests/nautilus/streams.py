@@ -20,6 +20,12 @@ class Clip(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"<!doctype html><title>MP4</title><body>Local test</body>")
             return
+        if self.path == "/manifest.mpd":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/dash+xml")
+            self.end_headers()
+            self.wfile.write(self.server.manifest.encode())
+            return
         data = FILES.get(self.path)
         if not data:
             self.send_error(404)
@@ -50,21 +56,26 @@ def stream(exe, args):
             mime = "video/mp4; codecs=avc1" if name == "/video.mp4" else "audio/mp4; codecs=mp4a"
             indexed.append(dict(url=base+name, indexRange=dict(start=start, end=end),
                                 initRange=dict(start=0, end=start-1), mimeType=mime, height=108, qualityLabel="108p"))
+        http.manifest = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period>' + "".join(
+            f'<AdaptationSet codecs="{f["mimeType"].split("=")[-1]}"><Representation height="108">'
+            f'<BaseURL>{f["url"]}</BaseURL><SegmentBase indexRange="{f["indexRange"]["start"]}-{f["indexRange"]["end"]}"/>'
+            f'</Representation></AdaptationSet>' for f in indexed) + '</Period></MPD>'
         s.js("""
           window.ytInitialPlayerResponse = {videoDetails:{videoId:"fixture"}, playabilityStatus:{status:"OK"},
-            streamingData:{adaptiveFormats:arguments[0],formats:[arguments[0][0]]}};
+            streamingData:{adaptiveFormats:arguments[0],formats:[arguments[0][0]],dashManifestUrl:location.origin+'/manifest.mpd'}};
         """, indexed)
         # Allow just this fixture's origin inside this isolated document.
         s.js(MEDIA.replace('"https:"', '"http:"').replace('"www.youtube.com"', '"127.0.0.1"')
              .replace('!hostAllowed(url.hostname)', 'url.origin !== location.origin'))
         s.click("#nautilus-play")
         v = "document.querySelector('#nautilus-player video')"
-        for kind in ("direct", "DASH"):
-            if kind == "DASH":
+        for index, kind in enumerate(("direct", "DASH", "manifest")):
+            if index:
                 s.js("""const p = document.querySelector('#nautilus-player select');
-                        p.selectedIndex=1; p.dispatchEvent(new Event("change"));""")
+                        window.oldSource = document.querySelector('#nautilus-player video').currentSrc;
+                        p.selectedIndex=arguments[0]; p.dispatchEvent(new Event("change"));""", index)
             try:
-                s.wait(f"{v}.currentSrc.startsWith('{'blob:' if kind == 'DASH' else 'http:'}') && "
+                s.wait(f"{v}.currentSrc !== window.oldSource && {v}.currentSrc.startsWith('{'blob:' if index else 'http:'}') && "
                        f"{v}.videoWidth === 192 && {v}.currentTime >= 1 && !{v}.error")
             except Exception:
                 print(ascii(s.js(f"return [{v}.currentTime,{v}.error?.code,document.querySelector('dialog').innerText]")))
