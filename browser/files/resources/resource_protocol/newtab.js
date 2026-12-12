@@ -11,7 +11,7 @@
   const maxSites = 8;
   const themes = Array.from($("themes").children);
   const defaults = {
-    theme: "sea", engine: "ddg",
+    theme: "sea", engine: "ddg", smooth: true, restore: false, home: "", startup: "",
     sites: [
       ["Википедия", "https://ru.wikipedia.org/"],
       ["GitHub", "https://github.com/"],
@@ -39,7 +39,10 @@
           Object.hasOwn(providers, saved.engine) && Array.isArray(saved.sites) &&
           saved.sites.length <= maxSites && saved.sites.every(site =>
             Array.isArray(site) && typeof site[0] === "string" && site[0].length <= 24 &&
-            typeof site[1] === "string" && address(site[1]) === site[1])) data = saved;
+            typeof site[1] === "string" && address(site[1]) === site[1])) {
+        data = { ...defaults, ...saved, restore: saved.restore === true, smooth: saved.smooth !== false,
+          home: address(saved.home) || "", startup: address(saved.startup) || "" };
+      }
     } catch { /* A temporary profile may not have persistent storage. */ }
   }
   function save() {
@@ -72,6 +75,8 @@
   function render() {
     document.documentElement.dataset.theme = data.theme;
     $("engine").value = data.engine;
+    $("restore").checked = data.restore;
+    $("smooth").checked = data.smooth;
     for (const t of themes) t.setAttribute("aria-pressed", String(data.theme === t.dataset.value));
     $("links").textContent = "";
     $("edit-list").textContent = "";
@@ -128,7 +133,40 @@
     edit(-1);
     save();
   };
-  read();
-  render();
-  window.addEventListener("pageshow", event => { if (event.persisted && !$("panel").open) { read(); render(); } });
+  for (const id of ["restore", "smooth"]) {
+    $(id).onchange = () => { data[id] = $(id).checked; save(); };
+  }
+  $("destinations").onsubmit = e => {
+    e.preventDefault();
+    const values = {};
+    for (const id of ["startup", "home"]) {
+      const input = $(id).value.trim();
+      const url = input ? address(input) : "";
+      if (url === null || url.length > 8192) {
+        $("page-info").textContent = "Укажите веб-адрес по HTTP или HTTPS.";
+        $(id).focus();
+        return;
+      }
+      values[id] = url;
+    }
+    Object.assign(data, values);
+    save();
+    $("page-info").textContent = $("message").textContent || "Адреса сохранены";
+  };
+  function refresh() {
+    read();
+    for (const id of ["startup", "home"]) $(id).value = data[id];
+    render();
+  }
+  refresh();
+  // Migrate the search provider chosen in 0.10 before the first address-bar query.
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw && !Object.hasOwn(JSON.parse(raw), "smooth")) save();
+  } catch {}
+  if (location.hash === "#settings") openPanel(false);
+  window.addEventListener("pageshow", event => { if (event.persisted && !$("panel").open) refresh(); });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !$("panel").open) refresh();
+  });
 })();

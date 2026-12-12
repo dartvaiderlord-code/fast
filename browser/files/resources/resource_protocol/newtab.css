@@ -133,3 +133,16 @@ dialog input, select { display: block; width: 100%; padding: 8px 12px; backgroun
   #links a, #add { width: 84px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+dialog { width: 470px; padding-top: 0; }
+dialog header { position: sticky; top: 0; background: var(--surface); z-index: 1; padding: 17px 0 10px; border-bottom: 1px solid var(--line); }
+.checks { display: flex; flex-direction: column; gap: 9px; margin: 15px 0; }
+.checks label { display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 14px; }
+.checks input { appearance: none; display: inline-block; width: 34px; height: 20px; border: 1px solid var(--line); padding: 0; margin: 0; border-radius: 20px; background: radial-gradient(circle 7px at 9px 9px, var(--muted) 91%, transparent 100%) var(--glass); cursor: pointer; }
+.checks input:checked { background: radial-gradient(circle 7px at 23px 9px, #142536 91%, transparent 100%) var(--active); }
+#pages { padding: 11px 14px; background: var(--glass); border-radius: 14px; font-size: 14px; }
+#pages summary { cursor: pointer; }
+#pages form { margin-top: 14px; }
+#pages input { margin-top: 4px; }
+#pages p { font-size: 13px; color: var(--muted); }
+#save-pages { background: var(--active); color: #142536; font-weight: 600; }
+#edit-list button { padding: 5px 10px; }

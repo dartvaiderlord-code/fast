@@ -17,6 +17,7 @@ pub(super) enum Icon {
     Home,
     Plus,
     Close,
+    Settings,
     Lab(bool),
 }
 
@@ -128,6 +129,13 @@ pub(super) fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> boo
             path(&[(-3.6, -3.6), (3.6, 3.6)]);
             path(&[(3.6, -3.6), (-3.6, 3.6)]);
         }
+        Icon::Settings => {
+            for (x, y) in [(-2.5, -4.0), (3.0, 0.0), (-1.0, 4.0)] {
+                path(&[(-7.0, y), (x - 2.0, y)]);
+                path(&[(x + 2.0, y), (7.0, y)]);
+                p.circle_stroke(c + vec2(x, y), 1.65, stroke);
+            }
+        }
         Icon::Lab(_) => {
             // Three fan blades and a small gap around the hub, even without symbol fonts.
             for blade in 0..3 {
@@ -159,4 +167,80 @@ pub(super) fn button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> boo
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label)
         .clicked()
+}
+
+/// A slim overlay scrollbar with an expanded hit area, in logical screen pixels.
+pub(super) fn scrollbar(
+    ui: &Ui,
+    area: egui::Rect,
+    [offset, range, visible]: [f32; 3],
+    vertical: bool,
+) -> Option<f32> {
+    let len = if vertical {
+        area.height()
+    } else {
+        area.width()
+    } - 14.0;
+    if len < 40.0 || range < 1.0 || visible <= 0.0 {
+        return None;
+    }
+    let thumb_len = (len * visible / (visible + range)).clamp(28.0, len - 1.0);
+    let travel = len - thumb_len;
+    let top = (offset / range).clamp(0.0, 1.0) * travel;
+    let rect = |a: f32, b: f32, width: f32| {
+        let (min, max) = if vertical {
+            (
+                egui::pos2(area.right() - width, area.top() + a + 3.0),
+                egui::pos2(area.right(), area.top() + b + 3.0),
+            )
+        } else {
+            (
+                egui::pos2(area.left() + a + 3.0, area.bottom() - width),
+                egui::pos2(area.left() + b + 3.0, area.bottom()),
+            )
+        };
+        egui::Rect::from_min_max(min, max)
+    };
+    let track = rect(0.0, len, 11.0);
+    let response = ui.interact(
+        track,
+        ui.id().with(("scrollbar", vertical)),
+        Sense::click_and_drag(),
+    );
+    let hovered = response.hovered() || response.dragged();
+    let t = ui.ctx().animate_bool_with_time(response.id, hovered, 0.11);
+    let painter = ui.ctx().layer_painter(egui::LayerId::background());
+    if t > 0.0 {
+        painter.rect_filled(track, 5, Color32::from_black_alpha((45.0 * t) as u8));
+    }
+    let thumb = rect(top, top + thumb_len, 9.0 + t * 2.0).shrink(2.0);
+    painter.rect_filled(
+        thumb,
+        4,
+        if hovered {
+            Color32::from_rgb(39, 166, 157)
+        } else {
+            Color32::from_rgba_unmultiplied(104, 134, 150, 186)
+        },
+    );
+    if response.dragged() {
+        let delta = response.drag_delta();
+        Some((if vertical { delta.y } else { delta.x }) * range / travel)
+    } else if response.clicked() {
+        let p = response.interact_pointer_pos()?;
+        let cursor = if vertical {
+            p.y - track.top()
+        } else {
+            p.x - track.left()
+        };
+        if cursor < top {
+            Some(-visible * 0.9)
+        } else if cursor > top + thumb_len {
+            Some(visible * 0.9)
+        } else {
+            None
+        }
+    } else {
+        None
+    }
 }
