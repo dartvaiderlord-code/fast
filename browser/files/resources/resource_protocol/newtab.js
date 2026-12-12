@@ -9,9 +9,63 @@
     google: "https://www.google.com/search?q="
   };
   const maxSites = 8;
+  // Keep original labels to switch languages in place. Shortcut names typed
+  // by the user and the contents of inputs never enter the dictionary.
+  const words = {"Новая вкладка": ["New tab", "Нова вкладка", "Новая ўкладка"],
+    "Поиск или адрес сайта": ["Search or enter address", "Пошук або адреса сайту", "Пошук або адрас сайта"],
+    "Настройки": ["Settings", "Налаштування", "Налады"],
+    "Закрыть": ["Close", "Закрити", "Закрыць"],
+    "Язык": ["Language", "Мова", "Мова"],
+    "Поиск": ["Search", "Пошук", "Пошук"],
+    "Яндекс": ["Yandex", "Яндекс", "Яндэкс"],
+    "Прилив": ["Tide", "Приплив", "Прыліў"],
+    "Закат": ["Dusk", "Захід сонця", "Заход сонца"],
+    "Графит": ["Graphite", "Графіт", "Графіт"],
+    "Свет": ["Light", "Світло", "Святло"],
+    "Тёмная тема на сайтах": ["Dark mode on websites", "Темна тема на сайтах", "Цёмная тэма на сайтах"],
+    "Плавная прокрутка": ["Smooth scrolling", "Плавне прокручування", "Плаўная пракрутка"],
+    "Восстанавливать вкладки при запуске": ["Restore tabs at startup", "Відновлювати вкладки під час запуску", "Аднаўляць укладкі пры запуску"],
+    "Стартовая и домашняя страницы": ["Startup and home pages", "Початкова й домашня сторінки", "Пачатковая і хатняя старонкі"],
+    "При запуске": ["On startup", "Під час запуску", "Пры запуску"],
+    "По кнопке «Домой»": ["Home button", "Кнопка «Додому»", "Кнопка «Дадому»"],
+    "Применить": ["Apply", "Застосувати", "Ужыць"],
+    "Сохранить": ["Save", "Зберегти", "Захаваць"],
+    "Отмена": ["Cancel", "Скасувати", "Скасаваць"],
+    "Удалить": ["Delete", "Видалити", "Выдаліць"],
+    "Наутилус": ["Nautilus", "Наутилус", "Наўтылус"],
+    "Настроить": ["Customize", "Налаштувати", "Наладзіць"],
+    "Оформление": ["Appearance", "Оформлення", "Афармленне"],
+    "Быстрые ссылки": ["Shortcuts", "Швидкі посилання", "Хуткія спасылкі"],
+    "Добавить": ["Add", "Додати", "Дадаць"],
+    "Название": ["Name", "Назва", "Назва"],
+    "Название сайта": ["Site name", "Назва сайту", "Назва сайта"],
+    "Адрес сайта": ["Website address", "Адреса сайту", "Адрас сайта"],
+    "Перейти": ["Go", "Перейти", "Перайсці"],
+    "Википедия": ["Wikipedia", "Вікіпедія", "Вікіпедыя"],
+    "Поиск на главной и в адресной строке": ["Search on the home page and in the address bar", "Пошук на головній та в адресному рядку", "Пошук на галоўнай і ў адрасным радку"],
+    "Оставьте поле пустым для встроенной страницы. При восстановлении сеанса откроются вкладки с прошлого запуска.": ["Leave blank for the built-in page. Restoring a session opens tabs from the previous launch.", "Залиште поле порожнім для вбудованої сторінки. Відновлення сеансу відкриє попередні вкладки.", "Пакіньце поле пустым для ўбудаванай старонкі. Пры аднаўленні сеанса адкрыюцца папярэднія ўкладкі."],
+    "Сохранить в профиль не удалось. Изменения действуют в этой вкладке.": ["Could not save to profile. Changes apply to this tab only.", "Не вдалося зберегти у профілі. Зміни діють лише в цій вкладці.", "Не ўдалося захаваць у профілі. Змены дзейнічаюць толькі ў гэтай укладцы."],
+    "Изменить": ["Edit", "Змінити", "Змяніць"],
+    "Введите название и адрес сайта по HTTP или HTTPS.": ["Enter a name and an HTTP or HTTPS address.", "Введіть назву й адресу сайту HTTP або HTTPS.", "Увядзіце назву і адрас сайта HTTP або HTTPS."],
+    "Укажите веб-адрес по HTTP или HTTPS.": ["Enter an HTTP or HTTPS address.", "Укажіть вебадресу HTTP або HTTPS.", "Укажыце вэб-адрас HTTP або HTTPS."],
+    "Адреса сохранены": ["Addresses saved", "Адреси збережено", "Адрасы захаваны"]};
+  const texts = [], attrs = [];
+  for (const el of document.querySelectorAll("title,body *")) {
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3 && Object.hasOwn(words, node.data)) texts.push([node,node.data]);
+    }
+    for (const key of ["placeholder","aria-label"]) {
+      const value = el.getAttribute(key);
+      if (Object.hasOwn(words, value)) attrs.push([el,key,value]);
+    }
+  }
+  function t(text) {
+    const index = ["en","uk","be"].indexOf(data.language);
+    return index < 0 ? text : (words[text]?.[index] || text);
+  }
   const themes = Array.from($("themes").children);
   const defaults = {
-    theme: "sea", engine: "ddg", smooth: true, restore: false, home: "", startup: "",
+    theme: "sea", language: "ru", dark_sites: false, engine: "ddg", smooth: true, restore: false, home: "", startup: "",
     sites: [
       ["Википедия", "https://ru.wikipedia.org/"],
       ["GitHub", "https://github.com/"],
@@ -20,7 +74,7 @@
       ["MDN", "https://developer.mozilla.org/"]
     ]
   };
-  let data = defaults;
+  let data = { ...defaults };
   let editing = -1;
   function address(raw) {
     if (typeof raw !== "string" || !raw || /[\s\\]/.test(raw)) return null;
@@ -31,6 +85,13 @@
       if (!explicit && !(url.hostname.includes(".") || url.hostname === "localhost" || url.hostname.startsWith("["))) return null;
       return url.href;
     } catch { return null; }
+  }
+  function preferences() {
+    try {
+      const p = JSON.parse(localStorage.getItem("nautilus.preferences"));
+      if (p && Object.hasOwn(providers, p.engine) && themes.some(t => t.dataset.value === p.theme))
+        Object.assign(data, p);
+    } catch {}
   }
   function read() {
     try {
@@ -49,7 +110,7 @@
     try {
       localStorage.setItem(key, JSON.stringify(data));
       $("message").textContent = "";
-    } catch { $("message").textContent = "Сохранить в профиль не удалось. Изменения действуют в этой вкладке."; }
+    } catch { $("message").textContent = t("Сохранить в профиль не удалось. Изменения действуют в этой вкладке."); }
     render();
   }
   function make(tag, text, parent) {
@@ -68,11 +129,17 @@
     $("title").value = site ? site[0] : "";
     $("url").value = site ? site[1] : "";
     $("cancel").hidden = !site;
-    $("save").textContent = site ? "Сохранить" : "Добавить";
+    $("save").textContent = t(site ? "Сохранить" : "Добавить");
     $("editor").hidden = !site && data.sites.length === maxSites;
     if (site) $("title").focus();
   }
   function render() {
+    document.documentElement.lang = data.language;
+    for (const [node,label] of texts) node.data = t(label);
+    for (const [el,key,label] of attrs) el.setAttribute(key, t(label));
+    $("language").value = data.language;
+    $("dark_sites").checked = data.dark_sites;
+    $("save").textContent = t(editing === -1 ? "Добавить" : "Сохранить");
     document.documentElement.dataset.theme = data.theme;
     document.querySelector(".gear").setAttribute("stroke", data.theme === "day" ? "#154252" : "#d7f2f3");
     $("engine").value = data.engine;
@@ -82,6 +149,7 @@
     $("links").textContent = "";
     $("edit-list").textContent = "";
     data.sites.forEach(([name, href], index) => {
+      if (name === "Википедия" && href === defaults.sites[0]?.[1]) name = t(name);
       const link = make("a", "", $("links"));
       link.href = href;
       link.title = name + " · " + new URL(href).hostname;
@@ -94,17 +162,17 @@
       make("span", name, link);
       const row = make("div", "", $("edit-list"));
       const rename = make("button", name, row);
-      rename.title = "Изменить · " + href;
+      rename.title = t("Изменить") + " · " + href;
       rename.onclick = () => edit(index);
       const del = make("button", "×", row);
-      del.setAttribute("aria-label", "Удалить «" + name + "»");
+      del.setAttribute("aria-label", t("Удалить") + " «" + name + "»");
       del.onclick = () => { data.sites.splice(index, 1); edit(-1); save(); };
     });
     if (data.sites.length < maxSites) {
       const add = make("button", "", $("links"));
       add.id = "add";
       make("b", "+", add).setAttribute("aria-hidden", "true");
-      make("span", "Добавить", add);
+      make("span", t("Добавить"), add);
       add.onclick = () => { edit(-1); openPanel(true); };
     }
     $("editor").hidden = editing === -1 && data.sites.length === maxSites;
@@ -118,6 +186,7 @@
   $("close").onclick = () => $("panel").close();
   $("panel").onclose = () => edit(-1);
   $("panel").onkeydown = e => { if (e.key === "Escape") $("panel").close(); };
+  $("language").onchange = () => { data.language = $("language").value; save(); };
   $("engine").onchange = () => { data.engine = $("engine").value; save(); };
   for (const t of themes) t.onclick = () => { data.theme = t.dataset.value; save(); };
   $("cancel").onclick = () => edit(-1);
@@ -126,7 +195,7 @@
     const name = $("title").value.trim();
     const href = address($("url").value.trim());
     if (!name || !href) {
-      $("message").textContent = "Введите название и адрес сайта по HTTP или HTTPS.";
+      $("message").textContent = t("Введите название и адрес сайта по HTTP или HTTPS.");
       return;
     }
     if (editing !== -1) data.sites[editing] = [name, href];
@@ -134,7 +203,7 @@
     edit(-1);
     save();
   };
-  for (const id of ["restore", "smooth"]) {
+  for (const id of ["restore", "smooth", "dark_sites"]) {
     $(id).onchange = () => { data[id] = $(id).checked; save(); };
   }
   $("destinations").onsubmit = e => {
@@ -144,7 +213,7 @@
       const input = $(id).value.trim();
       const url = input ? address(input) : "";
       if (url === null || url.length > 8192) {
-        $("page-info").textContent = "Укажите веб-адрес по HTTP или HTTPS.";
+        $("page-info").textContent = t("Укажите веб-адрес по HTTP или HTTPS.");
         $(id).focus();
         return;
       }
@@ -152,10 +221,11 @@
     }
     Object.assign(data, values);
     save();
-    $("page-info").textContent = $("message").textContent || "Адреса сохранены";
+    $("page-info").textContent = $("message").textContent || t("Адреса сохранены");
   };
   function refresh() {
     read();
+    preferences();
     for (const id of ["startup", "home"]) $(id).value = data[id];
     render();
   }
@@ -165,9 +235,10 @@
     const raw = localStorage.getItem(key);
     if (raw && !Object.hasOwn(JSON.parse(raw), "smooth")) save();
   } catch {}
+  window.addEventListener("nautilus-settings", refresh);
   if (location.hash === "#settings") openPanel(false);
   window.addEventListener("pageshow", event => { if (event.persisted && !$("panel").open) refresh(); });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !$("panel").open) refresh();
+    if (!document.hidden) refresh();
   });
 })();

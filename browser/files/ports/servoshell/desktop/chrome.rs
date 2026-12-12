@@ -187,6 +187,7 @@ pub(super) fn scrollbar(
     area: egui::Rect,
     [offset, range, visible]: [f32; 3],
     vertical: bool,
+    hit: &mut Option<egui::Rect>,
 ) -> Option<f32> {
     let len = if vertical {
         area.height()
@@ -214,6 +215,7 @@ pub(super) fn scrollbar(
         egui::Rect::from_min_max(min, max)
     };
     let track = rect(0.0, len, 11.0);
+    *hit = Some(track);
     let response = ui.interact(
         track,
         ui.id().with(("scrollbar", vertical)),

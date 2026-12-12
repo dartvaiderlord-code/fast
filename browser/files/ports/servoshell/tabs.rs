@@ -49,8 +49,14 @@ impl Tabs {
         self.recent.borrow_mut().retain(|i| *i != id);
         self.pending.borrow_mut().retain(|i| *i != id);
     }
-    fn cold(&self, id: WebViewId) -> bool {
-        !self.recent.borrow().iter().rev().take(2).any(|i| *i == id)
+    fn cold(&self, id: WebViewId, keep: usize) -> bool {
+        !self
+            .recent
+            .borrow()
+            .iter()
+            .rev()
+            .take(keep)
+            .any(|i| *i == id)
     }
 }
 
@@ -195,24 +201,31 @@ impl ServoShellWindow {
     // Check on tab changes and load completion only. Protected tabs stay live
     // when the probe fails, or if the user returns while it is running.
     pub(crate) fn trim_tabs(self: &Rc<Self>, mode: Mode) {
-        if mode != Mode::Eco || !self.tabs.check.take() || self.tabs.recent.borrow().len() <= 2 {
+        let keep = match mode {
+            Mode::Ultra => 1,
+            Mode::Eco => 2,
+            _ => return,
+        };
+        if !self.tabs.check.take() || self.tabs.recent.borrow().len() <= keep {
             return;
         }
         for (id, view) in self.webviews() {
-            if !self.tabs.cold(id)
+            if !self.tabs.cold(id, keep)
                 || self.tabs.pending.borrow().contains(&id)
                 || view.load_status() != LoadStatus::Complete
             {
                 continue;
             }
-            let Some(url) = view.url().and_then(|u| web_url(u.as_str())) else {
+            let Some(url) = view.url().filter(|u| {
+                web_url(u.as_str()).is_some() || (mode == Mode::Ultra && u.as_str() == NEW_TAB)
+            }) else {
                 continue;
             };
             let owner = Rc::downgrade(self);
             self.tabs.pending.borrow_mut().push(id);
             view.evaluate_javascript(r#"(() => {
                 if (window.opener || window.onbeforeunload || document.pictureInPictureElement ||
-                    document.fullscreenElement || document.querySelector('iframe, [contenteditable], input[type=file], input[type=password]'))
+                    document.fullscreenElement || document.querySelector('dialog[open],iframe,[contenteditable],input[type=file],input[type=password]'))
                     return false;
                 for (const m of document.querySelectorAll('video,audio')) if (!m.paused && !m.ended) return false;
                 for (const e of document.querySelectorAll('input, textarea, option')) {
@@ -223,7 +236,7 @@ impl ServoShellWindow {
             })()"#, move |result| {
                 let Some(window) = owner.upgrade() else { return };
                 window.tabs.pending.borrow_mut().retain(|v| *v != id);
-                if !matches!(result, Ok(JSValue::Boolean(true))) || !window.tabs.cold(id) ||
+                if !matches!(result, Ok(JSValue::Boolean(true))) || !window.tabs.cold(id, keep) ||
                     window.active_webview().is_some_and(|v| v.id()==id) { return; }
                 let Some(view) = window.webview_by_id(id) else { return };
                 if view.url().as_ref()!=Some(&url) || view.load_status()!=LoadStatus::Complete { return; }

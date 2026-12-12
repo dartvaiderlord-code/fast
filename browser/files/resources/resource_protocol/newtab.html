@@ -21,6 +21,11 @@
   </footer>
   <dialog id="panel" aria-labelledby="settings">
     <header><h2 id="settings">Настройки</h2><button id="close" aria-label="Закрыть">×</button></header>
+    <h3><label for="language">Язык</label></h3>
+    <select id="language">
+      <option value="ru">Русский</option><option value="en">English</option>
+      <option value="uk">Українська</option><option value="be">Беларуская</option>
+    </select>
     <h3>Оформление</h3>
     <div id="themes">
       <button data-value="sea"><i></i>Прилив</button>
@@ -35,6 +40,7 @@
       <option value="google">Google</option>
     </select>
     <div class="checks">
+      <label><input type="checkbox" id="dark_sites">Тёмная тема на сайтах</label>
       <label><input type="checkbox" id="smooth">Плавная прокрутка</label>
       <label><input type="checkbox" id="restore">Восстанавливать вкладки при запуске</label>
     </div>

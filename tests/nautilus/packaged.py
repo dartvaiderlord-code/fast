@@ -9,7 +9,7 @@ from web import browser, fixture, local_app
 
 def media_and_forms(exe):
     with fixture() as base:
-        for mode in ("eco", "balanced", "speed"):
+        for mode in ("ultra", "eco", "balanced", "speed"):
             with browser(exe, ["--mode", mode]) as s:
                 local_app(s, base)
                 s.go(base + "/details.html")

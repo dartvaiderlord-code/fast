@@ -3,6 +3,32 @@
 // visitor. All requests run with the document's ordinary origin and CORS rules.
 (() => {
   "use strict";
+  const lang = ["en", "uk", "be"].indexOf("__NAUTILUS_LANG__");
+  const labels = {
+    "▶  Трейлеры · Наутилус": ["▶  Trailers · Nautilus", "▶  Трейлери · Наутилус", "▶  Трэйлеры · Наўтылус"],
+    "▶  Открыть в плеере Наутилуса": ["▶  Open in Nautilus player", "▶  Відкрити в плеєрі Наутилуса", "▶  Адкрыць у прайгравальніку Наўтылуса"],
+    "Воспроизвести · ": ["Play · ", "Відтворити · ", "Прайграць · "],
+    "▶   Смотреть трейлер": ["▶   Watch trailer", "▶   Дивитися трейлер", "▶   Глядзець трэйлер"],
+    "Видео": ["Video", "Відео", "Відэа"],
+    "Перемотка видео целиком": ["Seek video", "Перемотування відео", "Перамотка відэа"],
+    "Воспроизвести или приостановить": ["Play or pause", "Відтворити або призупинити", "Прайграць ці прыпыніць"],
+    "Звук": ["Sound", "Звук", "Гук"],
+    "Загрузка…": ["Loading…", "Завантаження…", "Загрузка…"],
+    "На весь экран": ["Full screen", "На весь екран", "На ўвесь экран"],
+    "Без звука": ["Muted", "Без звуку", "Без гуку"],
+    "Повторить": ["Retry", "Повторити", "Паўтарыць"],
+    "Не удалось воспроизвести видео": ["Could not play video", "Не вдалося відтворити відео", "Не ўдалося прайграць відэа"],
+    "Нажмите ▶ для воспроизведения": ["Press ▶ to play", "Натисніть ▶ для відтворення", "Націсніце ▶ для прайгравання"],
+    "Пауза": ["Paused", "Пауза", "Паўза"],
+    "Загрузка · ": ["Loading · ", "Завантаження · ", "Загрузка · "],
+    "Подключение…": ["Connecting…", "З’єднання…", "Злучэнне…"],
+    "Воспроизведение завершено": ["Playback finished", "Відтворення завершено", "Прайграванне скончана"],
+    "Поток недоступен или кодек не поддерживается": ["Stream unavailable or unsupported codec", "Потік недоступний або кодек не підтримується", "Паток недаступны або кодэк не падтрымліваецца"],
+    " · Трейлер ": [" · Trailer ", " · Трейлер ", " · Трэйлер "],
+    "DASH · Авто": ["DASH · Auto", "DASH · Авто", "DASH · Аўта"],
+    "Закрыть": ["Close", "Закрити", "Закрыць"],
+  };
+  const msg = text => labels[text]?.[lang] || text;
   const steam = location.hostname === "store.steampowered.com";
   if (top !== self || location.protocol !== "https:" ||
       (!steam && !["www.youtube.com", "youtube.com", "m.youtube.com"].includes(location.hostname))) return;
@@ -218,7 +244,7 @@
       return el;
     };
     const buttonStyle = "background:#18394a;color:#99f5df;border:1px solid #387374;border-radius:12px;cursor:pointer;font:600 14px/20px Segoe UI,sans-serif;padding:6px 14px";
-    const play = node("button", null, steam ? "▶  Трейлеры · Наутилус" : "▶  Открыть в плеере Наутилуса", buttonStyle);
+    const play = node("button", null, steam ? msg("▶  Трейлеры · Наутилус") : msg("▶  Открыть в плеере Наутилуса"), buttonStyle);
     play.type = "button";
     play.id = "nautilus-play";
     if (steam) {
@@ -246,14 +272,14 @@
           const matched = sources.findIndex(t=>v.poster && t.poster===v.poster);
           const index = Math.max(0, matched);
           const item=sources[index];
-          cover.setAttribute("aria-label","Воспроизвести · "+(item.title || title));
+          cover.setAttribute("aria-label",msg("Воспроизвести · ")+(item.title || title));
           if (item.poster) {
             const image=node("img",cover,null,"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.82");
             image.alt="";
             image.loading="lazy";
             try { image.src=source(item.poster); } catch { image.remove(); }
           }
-          node("span",cover,"▶   Смотреть трейлер",
+          node("span",cover,msg("▶   Смотреть трейлер"),
             "position:relative;background:rgba(9,25,37,.94);border:1px solid #73dfcb;color:#abffed;padding:11px 20px;border-radius:26px;font:600 15px Segoe UI,sans-serif");
           cover.onclick = e => { e.preventDefault(); e.stopPropagation(); openPlayer(index); };
           for (const name of ["pointerdown","mousedown","pointerup","mouseup"])
@@ -276,23 +302,23 @@
       dialog.id = "nautilus-player";
       const bar = node("div",dialog,null,"display:flex;align-items:center;gap:12px;margin:0 0 10px");
       const picker = node("select",bar,null,"min-width:0;flex:1;background:#1f3041;border:0;border-radius:10px;color:#efffff;font:inherit;padding:8px");
-      picker.setAttribute("aria-label","Видео");
+      picker.setAttribute("aria-label",msg("Видео"));
       for (const item of sources) node("option",picker,item.title || title);
-      const close = node("button",bar,"Закрыть",buttonStyle);
+      const close = node("button",bar,msg("Закрыть"),buttonStyle);
       const player = node("video",dialog,null,"background:#030710;width:100%;height:min(46vw,58vh);display:block;border-radius:9px;object-fit:contain");
       player.controls = false;
       player.playsInline = true;
       const seek = node("input",dialog,null,"display:block;width:100%;margin:12px 0 4px;accent-color:#6ee2cd");
       seek.type="range"; seek.min="0"; seek.step="0.1"; seek.value="0";
-      seek.setAttribute("aria-label","Перемотка видео целиком");
+      seek.setAttribute("aria-label",msg("Перемотка видео целиком"));
       const controls = node("div", dialog, null, "display:flex;align-items:center;gap:10px;margin-top:8px");
       const toggle = node("button", controls, "▶", buttonStyle);
-      toggle.setAttribute("aria-label","Воспроизвести или приостановить");
-      const mute = node("button", controls, "Звук", buttonStyle);
-      const status = node("div",controls,"Загрузка…","font-size:13px;color:#bdcedc;min-height:20px");
+      toggle.setAttribute("aria-label",msg("Воспроизвести или приостановить"));
+      const mute = node("button", controls, msg("Звук"), buttonStyle);
+      const status = node("div",controls,msg("Загрузка…"),"font-size:13px;color:#bdcedc;min-height:20px");
       status.style.flex = "1";
       const full = node("button", controls, "⛶", buttonStyle);
-      full.setAttribute("aria-label","На весь экран");
+      full.setAttribute("aria-label",msg("На весь экран"));
       full.onclick = () => player.requestFullscreen().catch(failed);
       player.onfullscreenchange = () => { player.controls = document.fullscreenElement === player; };
       let playing = true, switching = false;
@@ -309,7 +335,7 @@
       player.onpause = () => { toggle.textContent = "▶"; };
       mute.onclick = () => {
         player.muted = !player.muted;
-        mute.textContent = player.muted ? "Без звука" : "Звук";
+        mute.textContent = player.muted ? msg("Без звука") : msg("Звук");
       };
       const timer = t => Math.floor(t/60) + ":" + String(Math.floor(t)%60).padStart(2,"0");
       let controller, objectURL, tracks, current, queued, dragging = false;
@@ -331,12 +357,12 @@
       close.onclick = () => dialog.close();
       dialog.onclose = finish;
       dialog.onkeydown = e => { if (e.key === "Escape") dialog.close(); };
-      const retry = node("button", controls, "Повторить", buttonStyle);
+      const retry = node("button", controls, msg("Повторить"), buttonStyle);
       retry.hidden = true;
       retry.onclick = () => select(picker.selectedIndex);
       function failed(e) {
         if (e?.name === "AbortError") return;
-        status.textContent = e?.message || "Не удалось воспроизвести видео";
+        status.textContent = e?.message || msg("Не удалось воспроизвести видео");
         retry.hidden = false;
         switching = playing = false;
       }
@@ -352,9 +378,9 @@
           if (playing) player.play().catch(e => {
             if (e.name === "AbortError") return;
             playing = false;
-            status.textContent="Нажмите ▶ для воспроизведения";
+            status.textContent=msg("Нажмите ▶ для воспроизведения");
           });
-          else status.textContent="Пауза";
+          else status.textContent=msg("Пауза");
         };
         if (objectURL) URL.revokeObjectURL(objectURL);
         player.src = src;
@@ -364,7 +390,7 @@
       async function readAt(seconds, next) {
         switching = true;
         const signal = controller.signal;
-        status.textContent = "Загрузка · " + timer(seconds);
+        status.textContent = msg("Загрузка · ") + timer(seconds);
         // A short first window reduces startup latency and memory at seek.
         const segment = await (next || part(tracks, seconds, signal, 6));
         if (signal.aborted) return;
@@ -381,7 +407,7 @@
         retry.hidden=true;
         const item = sources[index];
         seek.style.display = "none";
-        status.textContent = "Подключение…";
+        status.textContent = msg("Подключение…");
         try {
           if (item.direct) {
             seek.max = "0";
@@ -419,10 +445,10 @@
         } else {
           playing = false;
           toggle.textContent = "▶";
-          status.textContent = "Воспроизведение завершено";
+          status.textContent = msg("Воспроизведение завершено");
         }
       };
-      player.onerror = () => { if (player.hasAttribute("src")) failed(Error("Поток недоступен или кодек не поддерживается")); };
+      player.onerror = () => { if (player.hasAttribute("src")) failed(Error(msg("Поток недоступен или кодек не поддерживается"))); };
       seek.oninput = () => { dragging = true; status.textContent = timer(+seek.value); };
       seek.onchange = () => {
         dragging = false;
@@ -453,7 +479,7 @@
       let props;
       try { props = JSON.parse(area.dataset.props); } catch { return; }
       mount((props.trailers || []).filter(t=>t.hlsManifest).map((t,i)=>({
-        hls:t.hlsManifest, title:t.title || (props.appName+" · Трейлер "+(i+1)), poster:t.poster
+        hls:t.hlsManifest, title:t.title || (props.appName+msg(" · Трейлер ")+(i+1)), poster:t.poster
       })),props.appName,area);
       return;
     }
@@ -480,7 +506,7 @@
         .sort((a,b)=>Math.abs(a.height-480)-Math.abs(b.height-480))) {
       choices.push({dash:[v,audio],title:v.qualityLabel + " · DASH"});
     }
-    if (streams.dashManifestUrl) choices.push({mpd:streams.dashManifestUrl,title:"DASH · Авто"});
+    if (streams.dashManifestUrl) choices.push({mpd:streams.dashManifestUrl,title:msg("DASH · Авто")});
     if (streams.hlsManifestUrl) choices.push({hls:streams.hlsManifestUrl,title:"HLS"});
     mount(choices,document.title,null);
   }

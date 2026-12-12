@@ -9,6 +9,7 @@ use servo::Preferences;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
+    Ultra,
     Eco,
     #[default]
     Balanced,
@@ -20,19 +21,21 @@ impl FromStr for Mode {
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         match name.trim() {
+            "ultra" => Ok(Self::Ultra),
             "eco" => Ok(Self::Eco),
             "balanced" => Ok(Self::Balanced),
             "speed" => Ok(Self::Speed),
-            _ => Err("expected eco, balanced, or speed"),
+            _ => Err("expected ultra, eco, balanced, or speed"),
         }
     }
 }
 
 impl Mode {
-    pub(crate) const ALL: [Self; 3] = [Self::Eco, Self::Balanced, Self::Speed];
+    pub(crate) const ALL: [Self; 4] = [Self::Ultra, Self::Eco, Self::Balanced, Self::Speed];
 
     fn key(self) -> &'static str {
         match self {
+            Self::Ultra => "ultra",
             Self::Eco => "eco",
             Self::Balanced => "balanced",
             Self::Speed => "speed",
@@ -41,6 +44,7 @@ impl Mode {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Ultra => "Ультра",
             Self::Eco => "Экономия",
             Self::Balanced => "Баланс",
             Self::Speed => "Скорость",
@@ -50,21 +54,30 @@ impl Mode {
     pub(crate) fn apply(self, prefs: &mut Preferences) {
         // The HTTP cache measures weight, not bytes. BFCache depth is per direction.
         let (http_weight, history_depth, layout, render, network, canvas) = match self {
+            Self::Ultra => (96, 0, 1, 1, 2, 0),
             Self::Eco => (256, 1, 1, 1, 2, 0),
             Self::Balanced => (768, 3, 2, 2, 4, 2),
             Self::Speed => (3500, 10, 4, 4, 6, 3),
         };
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
         prefs.gfx_texture_atlas_size = match self {
-            Self::Eco => 512,
+            Self::Ultra | Self::Eco => 512,
             Self::Balanced => 1024,
             Self::Speed => 2048,
         };
         if self != Self::Speed {
             // Ask SpiderMonkey to retain fewer spare chunks and collect earlier.
             prefs.js_mem_gc_empty_chunk_count_min = 0;
-            prefs.js_mem_gc_malloc_threshold_base_mb = if self == Self::Eco { 12 } else { 24 };
-            prefs.js_mem_gc_high_frequency_heap_growth_max = if self == Self::Eco { 170 } else { 220 };
+            prefs.js_mem_gc_malloc_threshold_base_mb = match self {
+                Self::Ultra => 8,
+                Self::Eco => 12,
+                _ => 24,
+            };
+            prefs.js_mem_gc_high_frequency_heap_growth_max = match self {
+                Self::Ultra => 150,
+                Self::Eco => 170,
+                _ => 220,
+            };
         }
         prefs.network_http_cache_size = http_weight;
         prefs.session_history_max_length = history_depth;

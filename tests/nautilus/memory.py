@@ -67,6 +67,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with fixture() as base:
         counts = [measure(args.binary.resolve(), base, mode, depth, args.upstream)
-                  for mode, depth in [("eco", 1), ("balanced", 3), ("speed", 10)]]
-    if not counts[0] > counts[1] > counts[2]:
+                  for mode, depth in [("ultra", 0), ("eco", 1), ("balanced", 3), ("speed", 10)]]
+    if not counts[0] >= counts[1] > counts[2] > counts[3]:
         raise AssertionError(f"Expected declining reload counts across modes, got {counts}")

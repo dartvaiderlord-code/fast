@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Only the top-level internal start page may write these preferences. Keep a
+//! Only native controls and the top-level internal start page may write these. Keep a
 //! small snapshot for the shell, which needs them before any document exists.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,8 @@ pub struct Options {
     pub startup: String,
     pub restore: bool,
     pub smooth: bool,
+    pub dark_sites: bool,
+    pub language: String,
 }
 
 impl Default for Options {
@@ -25,6 +27,8 @@ impl Default for Options {
             startup: String::new(),
             restore: false,
             smooth: true,
+            dark_sites: false,
+            language: "ru".into(),
         }
     }
 }
@@ -71,7 +75,14 @@ pub fn initialize(dir: Option<&Path>) {
 }
 
 pub fn update(json: &str) -> std::io::Result<()> {
-    let settings: Options = serde_json::from_str(json)?;
+    save(serde_json::from_str(json)?)
+}
+
+pub fn snapshot() -> Option<String> {
+    serde_json::to_string(current().as_ref()).ok()
+}
+
+pub fn save(settings: Options) -> std::io::Result<()> {
     let mut options = shared().write().unwrap();
     if **options == settings {
         return Ok(());
